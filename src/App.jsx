@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Workbook } from "@fortune-sheet/react";
 import "@fortune-sheet/react/dist/index.css";
+import "./sheet-excel.css";
 import * as XLSX from "xlsx";
 import {
   createUserWithEmailAndPassword,
@@ -182,9 +183,7 @@ function sanitizeCellObject(val) {
     const safeV =
       typeof rawV === "number" || typeof rawV === "boolean" ? rawV : String(rawV);
     const safeM =
-      val.m !== undefined && val.m !== null
-        ? String(val.m)
-        : String(safeV);
+      val.m !== undefined && val.m !== null ? String(val.m) : String(safeV);
 
     const obj = { v: safeV, m: safeM };
     if (val.f) {
@@ -316,9 +315,7 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
               ? rawVal
               : String(rawVal);
           const safeM =
-            cell.w !== undefined && cell.w !== null
-              ? String(cell.w)
-              : String(safeV);
+            cell.w !== undefined && cell.w !== null ? String(cell.w) : String(safeV);
 
           const cellObj = { v: safeV, m: safeM };
           if (hasFormula) {
@@ -393,12 +390,8 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
     }
   });
 
-  if (changes.length === 0) {
-    return null;
-  }
-  if (changes.length <= 3) {
-    return changes.join("; ");
-  }
+  if (changes.length === 0) return null;
+  if (changes.length <= 3) return changes.join("; ");
   return `${changes.slice(0, 3).join("; ")} и ещё ${changes.length - 3}`;
 }
 
@@ -572,7 +565,6 @@ export default function App() {
       lastSavedSheetsRef.current = nextSheets;
       lastSavedSignatureRef.current = nextSig;
 
-      // Применяем данные только от других пользователей, когда сами не сохраняем
       if (!isSavingRef.current && data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
         isApplyingRemoteRef.current = true;
         currentSheetsRef.current = nextSheets;
@@ -873,7 +865,6 @@ export default function App() {
     const cleanSheets = sanitizeSheetsForFirestore(rawSheets);
     const nextSig = buildSheetSignature(cleanSheets);
 
-    // Если содержимое и стили не менялись — ничего не пишем в Firestore и в логи
     if (nextSig === lastSavedSignatureRef.current) {
       setSaveBanner("Сохранено");
       return;
