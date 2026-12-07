@@ -24,12 +24,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from "firebase/firestore";
 import { onDisconnect, onValue, ref, remove, set } from "firebase/database";
 import { auth, db, rtdb } from "./firebase";
 
+const BRAND_NAME = "СКАМ КОНТОРА";
 const COLORS = ["#f59e0b", "#38bdf8", "#34d399", "#a78bfa", "#fb7185", "#2dd4bf"];
 
 const ROLE_LABELS = {
@@ -158,6 +160,42 @@ function formatCellRef(r, c) {
     return "—";
   }
   return `${toColName(c)}${r + 1}`;
+}
+
+function slugifyTitle(title) {
+  return String(title || "table")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-zа-яё0-9_-]/gi, "")
+    .slice(0, 60) || "table";
+}
+
+function setSheetUrl(sheetId, title) {
+  try {
+    const url = new URL(window.location.href);
+    if (sheetId) {
+      url.searchParams.set("sheet", sheetId);
+      url.searchParams.set("name", slugifyTitle(title));
+      sessionStorage.setItem("activeSheetId", sheetId);
+    } else {
+      url.searchParams.delete("sheet");
+      url.searchParams.delete("name");
+      sessionStorage.removeItem("activeSheetId");
+    }
+    window.history.replaceState({}, "", url.toString());
+  } catch {
+    // ignore URL errors in restricted contexts
+  }
+}
+
+function getInitialSheetIdFromUrlOrStorage() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("sheet") || sessionStorage.getItem("activeSheetId") || "";
+  } catch {
+    return "";
+  }
 }
 
 function createDefaultSheets() {
@@ -456,6 +494,9 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState("");
 
+  const initialSheetFromUrlRef = useRef(getInitialSheetIdFromUrlOrStorage());
+  const restoredFromUrlRef = useRef(false);
+
   // "list" | "sheet" | "admin"
   const [viewMode, setViewMode] = useState("list");
 
@@ -491,6 +532,13 @@ export default function App() {
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
+  useEffect(() => {
+    document.title =
+      viewMode === "sheet" && activeSheetDoc?.title
+        ? `${activeSheetDoc.title} — ${BRAND_NAME}`
+        : BRAND_NAME;
+  }, [viewMode, activeSheetDoc?.title]);
+
   const userColor = useMemo(() => {
     if (!user?.uid) return COLORS[0];
     let hash = 0;
@@ -524,6 +572,7 @@ export default function App() {
         setUserProfile(null);
         setViewMode("list");
         setActiveSheetId("");
+        setSheetUrl("");
       }
     });
     return () => unsub();
@@ -580,6 +629,36 @@ export default function App() {
     return () => unsub();
   }, [user, isGlobalAdmin]);
 
+  // Автоматически открываем таблицу из URL/sessionStorage при обновлении страницы
+  useEffect(() => {
+    if (!user || restoredFromUrlRef.current || sheetsList.length === 0) return;
+    const targetId = initialSheetFromUrlRef.current;
+    if (!targetId) {
+      restoredFromUrlRef.current = true;
+      return;
+    }
+    const found = sheetsList.find((item) => item.id === targetId);
+    if (found) {
+      restoredFromUrlRef.current = true;
+      const cleanSheets = sanitizeSheets(found.sheets);
+      const initialSig = buildSheetSignature(cleanSheets);
+      isApplyingRemoteRef.current = true;
+      setActiveSheetId(found.id);
+      setActiveSheetDoc({ ...found, sheets: cleanSheets });
+      setWorkbookData(cleanSheets);
+      currentSheetsRef.current = cleanSheets;
+      sessionStartSheetsRef.current = cleanSheets;
+      lastSavedSignatureRef.current = initialSig;
+      lastLoggedSignatureRef.current = initialSig;
+      setWorkbookKeyTick((t) => t + 1);
+      setSheetUrl(found.id, found.title);
+      setViewMode("sheet");
+      setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 120);
+    }
+  }, [user, sheetsList]);
+
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
       setActiveSheetDoc(null);
@@ -591,11 +670,13 @@ export default function App() {
     const unsubSheet = onSnapshot(sheetRef, (snap) => {
       if (!snap.exists()) {
         setActiveSheetDoc(null);
+        setSheetUrl("");
         setViewMode("list");
         return;
       }
       const data = { id: snap.id, ...snap.data() };
       setActiveSheetDoc(data);
+      setSheetUrl(data.id, data.title);
 
       const nextSheets = sanitizeSheets(data.sheets);
       const nextSig = buildSheetSignature(nextSheets);
@@ -688,7 +769,7 @@ export default function App() {
       actorName: user.displayName || user.email?.split("@")[0] || "Участник",
       summary: summaryText,
       snapshot: sanitizeSheets(snapshotSheets),
-      createdAt: serverTimestamp(),
+      createdAt: Timestamp.now(),
     });
   };
 
@@ -725,6 +806,7 @@ export default function App() {
     setSaveState("");
     setShowMembersModal(false);
     setShowHistoryDrawer(false);
+    setSheetUrl(sheetObj.id, sheetObj.title);
     setViewMode("sheet");
     setTimeout(() => {
       isApplyingRemoteRef.current = false;
@@ -798,6 +880,7 @@ export default function App() {
     setSheetsList((prev) => prev.filter((item) => item.id !== sheetId));
     if (activeSheetId === sheetId) {
       setActiveSheetId("");
+      setSheetUrl("");
       setViewMode("list");
     }
   };
@@ -916,7 +999,7 @@ export default function App() {
     }
   };
 
-  const flushSaveAndExitLog = async ({ reason = "выход", advanceBaseline = false } = {}) => {
+  const flushSaveAndExitLog = async ({ reason = "выходе", advanceBaseline = false } = {}) => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1006,11 +1089,12 @@ export default function App() {
         console.error("Ошибка сохранения:", err);
         setSaveState("Ошибка сохранения");
       }
-    }, 400);
+    }, 350);
   };
 
   const handleBackToList = async () => {
     await flushSaveAndExitLog({ reason: "выходе", advanceBaseline: true });
+    setSheetUrl("");
     setViewMode("list");
   };
 
@@ -1044,7 +1128,7 @@ export default function App() {
               marginBottom: 8,
             }}
           >
-            LIVE SHEETS
+            {BRAND_NAME}
           </div>
           <h2 style={{ margin: "0 0 20px", fontSize: 24, fontWeight: 700, color: "#f9fafb" }}>
             {isRegister ? "Создать аккаунт" : "Вход в систему"}
@@ -1122,13 +1206,16 @@ export default function App() {
             }}
           />
           <strong style={{ fontSize: 17, letterSpacing: "0.02em", color: "#f9fafb" }}>
-            Live Sheets
+            {BRAND_NAME}
           </strong>
         </div>
 
         <button
           type="button"
-          onClick={() => setViewMode("list")}
+          onClick={() => {
+            setSheetUrl("");
+            setViewMode("list");
+          }}
           style={
             viewMode === "list"
               ? { ...ui.btnPrimary, padding: "8px 14px", fontSize: 13 }
@@ -1140,7 +1227,10 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setViewMode("admin")}
+          onClick={() => {
+            setSheetUrl("");
+            setViewMode("admin");
+          }}
           style={
             viewMode === "admin"
               ? { ...ui.btnPrimary, padding: "8px 14px", fontSize: 13 }
@@ -1648,7 +1738,7 @@ export default function App() {
 
             {historyItems.length === 0 ? (
               <div style={{ fontSize: 13, color: "#9ca3af" }}>
-                Записей пока нет. Измените таблицу и нажмите «← К списку таблиц» для сохранения.
+                Записей пока нет. Измените таблицу и выйдите или закройте вкладку — изменения запишутся сюда.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
