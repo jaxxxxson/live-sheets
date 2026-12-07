@@ -38,6 +38,8 @@ const ROLE_LABELS = {
   viewer: "Только просмотр",
 };
 
+const STYLE_KEYS = ["bg", "fc", "ff", "fs", "bl", "it", "cl", "un", "ht", "vt", "tb"];
+
 const ui = {
   page: {
     minHeight: "100vh",
@@ -180,42 +182,55 @@ function sanitizeCellObject(val) {
     const safeV =
       typeof rawV === "number" || typeof rawV === "boolean" ? rawV : String(rawV);
     const safeM =
-      val.m !== undefined && val.m !== null ? String(val.m) : String(safeV);
+      val.m !== undefined && val.m !== null
+        ? String(val.m)
+        : String(safeV);
+
     const obj = { v: safeV, m: safeM };
     if (val.f) {
       const fStr = String(val.f).trim();
       if (fStr) obj.f = fStr.startsWith("=") ? fStr : `=${fStr}`;
     }
-    if (val.bg) obj.bg = String(val.bg);
-    if (val.fc) obj.fc = String(val.fc);
-    if (val.bl === 1 || val.bl === 0) obj.bl = val.bl;
-    if (val.it === 1 || val.it === 0) obj.it = val.it;
+
+    STYLE_KEYS.forEach((k) => {
+      if (val[k] !== undefined && val[k] !== null && val[k] !== "") {
+        obj[k] = val[k];
+      }
+    });
+
     return obj;
   }
+
   const safeVal =
     typeof val === "number" || typeof val === "boolean" ? val : String(val);
   return { v: safeVal, m: String(safeVal) };
+}
+
+function hasMeaningfulCellData(cellObj) {
+  if (!cellObj) return false;
+  if (cellObj.f) return true;
+  if (cellObj.v !== "" && cellObj.v !== null && cellObj.v !== undefined) return true;
+  if (cellObj.m !== "" && cellObj.m !== null && cellObj.m !== undefined) return true;
+  return STYLE_KEYS.some(
+    (k) => cellObj[k] !== undefined && cellObj[k] !== null && cellObj[k] !== ""
+  );
 }
 
 function sanitizeSheetsForFirestore(sheets) {
   if (!Array.isArray(sheets) || sheets.length === 0) {
     return createDefaultSheets();
   }
+
   return sheets.map((sheet, index) => {
-    const celldata = [];
-    const seen = new Set();
+    const cellMap = new Map();
 
     if (Array.isArray(sheet.celldata)) {
       sheet.celldata.forEach((item) => {
         if (!item || typeof item.r !== "number" || typeof item.c !== "number") return;
-        const key = `${item.r}:${item.c}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        celldata.push({
-          r: item.r,
-          c: item.c,
-          v: sanitizeCellObject(item.v),
-        });
+        const cleanCell = sanitizeCellObject(item.v);
+        if (hasMeaningfulCellData(cleanCell)) {
+          cellMap.set(`${item.r}:${item.c}`, { r: item.r, c: item.c, v: cleanCell });
+        }
       });
     }
 
@@ -224,15 +239,11 @@ function sanitizeSheetsForFirestore(sheets) {
         if (!Array.isArray(rowArr)) return;
         rowArr.forEach((cellVal, c) => {
           if (cellVal === null || cellVal === undefined) return;
-          const key = `${r}:${c}`;
-          const sanitized = sanitizeCellObject(cellVal);
-          if (sanitized.v === "" && sanitized.m === "" && !sanitized.f) return;
-          if (seen.has(key)) {
-            const idx = celldata.findIndex((x) => x.r === r && x.c === c);
-            if (idx >= 0) celldata[idx].v = sanitized;
+          const cleanCell = sanitizeCellObject(cellVal);
+          if (hasMeaningfulCellData(cleanCell)) {
+            cellMap.set(`${r}:${c}`, { r, c, v: cleanCell });
           } else {
-            seen.add(key);
-            celldata.push({ r, c, v: sanitized });
+            cellMap.delete(`${r}:${c}`);
           }
         });
       });
@@ -245,13 +256,34 @@ function sanitizeSheetsForFirestore(sheets) {
       order: typeof sheet.order === "number" ? sheet.order : index,
       row: Math.max(Number(sheet.row) || 50, 30),
       column: Math.max(Number(sheet.column) || 20, 15),
-      celldata,
+      celldata: Array.from(cellMap.values()),
     };
   });
 }
 
+function buildSheetSignature(sheets) {
+  const clean = sanitizeSheetsForFirestore(sheets);
+  return JSON.stringify(
+    clean.map((s) => ({
+      name: s.name,
+      celldata: [...(s.celldata || [])]
+        .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.c - b.c))
+        .map((item) => ({
+          r: item.r,
+          c: item.c,
+          v: item.v,
+        })),
+    }))
+  );
+}
+
 function parseExcelBufferToFortuneSheets(arrayBuffer) {
-  const workbook = XLSX.read(arrayBuffer, { type: "array", cellFormula: true, cellNF: true, cellText: true });
+  const workbook = XLSX.read(arrayBuffer, {
+    type: "array",
+    cellFormula: true,
+    cellNF: true,
+    cellText: true,
+  });
   const sheetNames = workbook.SheetNames || [];
   if (sheetNames.length === 0) {
     return createDefaultSheets();
@@ -274,7 +306,8 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
           const cell = ws[addr];
           if (!cell) continue;
           const hasFormula = Boolean(cell.f);
-          const hasValue = cell.v !== undefined && cell.v !== null && String(cell.v) !== "";
+          const hasValue =
+            cell.v !== undefined && cell.v !== null && String(cell.v) !== "";
           if (!hasFormula && !hasValue) continue;
 
           const rawVal = hasValue ? cell.v : "";
@@ -316,7 +349,11 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
     (s.celldata || []).forEach((cell) => {
       prevMap.set(
         `${s.name}|${formatCellRef(cell.r, cell.c)}`,
-        String(cell.v?.f || cell.v?.m || cell.v?.v || "")
+        JSON.stringify({
+          val: cell.v?.f || cell.v?.m || cell.v?.v || "",
+          bg: cell.v?.bg || "",
+          fc: cell.v?.fc || "",
+        })
       );
     });
   });
@@ -326,7 +363,11 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
     (s.celldata || []).forEach((cell) => {
       nextMap.set(
         `${s.name}|${formatCellRef(cell.r, cell.c)}`,
-        String(cell.v?.f || cell.v?.m || cell.v?.v || "")
+        JSON.stringify({
+          val: cell.v?.f || cell.v?.m || cell.v?.v || "",
+          bg: cell.v?.bg || "",
+          fc: cell.v?.fc || "",
+        })
       );
     });
   });
@@ -334,16 +375,26 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
   const changes = [];
   const allKeys = new Set([...prevMap.keys(), ...nextMap.keys()]);
   allKeys.forEach((k) => {
-    const before = prevMap.get(k) ?? "";
-    const after = nextMap.get(k) ?? "";
-    if (before !== after) {
+    const beforeRaw = prevMap.get(k);
+    const afterRaw = nextMap.get(k);
+    if (beforeRaw !== afterRaw) {
       const [, refCode] = k.split("|");
-      changes.push(`${refCode}: «${before || "пусто"}» → «${after || "пусто"}»`);
+      const beforeObj = beforeRaw ? JSON.parse(beforeRaw) : { val: "", bg: "" };
+      const afterObj = afterRaw ? JSON.parse(afterRaw) : { val: "", bg: "" };
+      if (beforeObj.val !== afterObj.val) {
+        changes.push(
+          `${refCode}: «${beforeObj.val || "пусто"}» → «${afterObj.val || "пусто"}»`
+        );
+      } else if (beforeObj.bg !== afterObj.bg) {
+        changes.push(`${refCode}: заливка изменена`);
+      } else {
+        changes.push(`${refCode}: оформление обновлено`);
+      }
     }
   });
 
   if (changes.length === 0) {
-    return "Обновлена таблица";
+    return null;
   }
   if (changes.length <= 3) {
     return changes.join("; ");
@@ -403,8 +454,10 @@ export default function App() {
   const [activeCellRef, setActiveCellRef] = useState("A1");
 
   const saveTimerRef = useRef(null);
+  const isSavingRef = useRef(false);
   const isApplyingRemoteRef = useRef(false);
   const lastSavedSheetsRef = useRef([]);
+  const lastSavedSignatureRef = useRef("");
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
@@ -515,17 +568,19 @@ export default function App() {
       setActiveSheetDoc(data);
 
       const nextSheets = sanitizeSheetsForFirestore(data.sheets);
+      const nextSig = buildSheetSignature(nextSheets);
       lastSavedSheetsRef.current = nextSheets;
+      lastSavedSignatureRef.current = nextSig;
 
-      // Применяем данные из Firestore только если изменение пришло от другого пользователя
-      if (data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
+      // Применяем данные только от других пользователей, когда сами не сохраняем
+      if (!isSavingRef.current && data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
         isApplyingRemoteRef.current = true;
         currentSheetsRef.current = nextSheets;
         setWorkbookData(nextSheets);
         setWorkbookResetTick((t) => t + 1);
         setTimeout(() => {
           isApplyingRemoteRef.current = false;
-        }, 80);
+        }, 120);
       }
     });
 
@@ -597,7 +652,7 @@ export default function App() {
   }, [currentUserSheetRole]);
 
   const appendHistoryLog = async (sheetId, summaryText, snapshotSheets) => {
-    if (!user || !sheetId) return;
+    if (!user || !sheetId || !summaryText) return;
     const cleanSnapshot = sanitizeSheetsForFirestore(snapshotSheets);
     await addDoc(collection(db, "sheets", sheetId, "history"), {
       actorUid: user.uid,
@@ -628,12 +683,14 @@ export default function App() {
 
   const openSheet = (sheetObj) => {
     const cleanSheets = sanitizeSheetsForFirestore(sheetObj.sheets);
+    const cleanSig = buildSheetSignature(cleanSheets);
     isApplyingRemoteRef.current = true;
     setActiveSheetId(sheetObj.id);
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
     lastSavedSheetsRef.current = cleanSheets;
+    lastSavedSignatureRef.current = cleanSig;
     setWorkbookResetTick((t) => t + 1);
     setShareStatus("");
     setSaveBanner("");
@@ -641,7 +698,7 @@ export default function App() {
     setViewMode("sheet");
     setTimeout(() => {
       isApplyingRemoteRef.current = false;
-    }, 80);
+    }, 120);
   };
 
   const handleCreateSheet = async (e) => {
@@ -725,8 +782,11 @@ export default function App() {
   const handleRollbackToLog = async (logEntry) => {
     if (!activeSheetId || !canEdit || !Array.isArray(logEntry.snapshot)) return;
     setRevertingId(logEntry.id);
+    isSavingRef.current = true;
     try {
       const restoredSheets = sanitizeSheetsForFirestore(logEntry.snapshot);
+      const restoredSig = buildSheetSignature(restoredSheets);
+
       await updateDoc(doc(db, "sheets", activeSheetId), {
         sheets: restoredSheets,
         lastUpdatedBy: user.uid,
@@ -742,15 +802,17 @@ export default function App() {
       isApplyingRemoteRef.current = true;
       currentSheetsRef.current = restoredSheets;
       lastSavedSheetsRef.current = restoredSheets;
+      lastSavedSignatureRef.current = restoredSig;
       setWorkbookData(restoredSheets);
       setWorkbookResetTick((t) => t + 1);
       setSaveBanner(`Откат к ${formatLogTime(logEntry.createdAt)}`);
       setTimeout(() => {
         isApplyingRemoteRef.current = false;
-      }, 80);
+      }, 120);
     } catch (err) {
       alert(`Ошибка отката: ${err.message}`);
     } finally {
+      isSavingRef.current = false;
       setRevertingId("");
     }
   };
@@ -807,22 +869,49 @@ export default function App() {
 
   const flushSaveNow = async (rawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
+
     const cleanSheets = sanitizeSheetsForFirestore(rawSheets);
+    const nextSig = buildSheetSignature(cleanSheets);
+
+    // Если содержимое и стили не менялись — ничего не пишем в Firestore и в логи
+    if (nextSig === lastSavedSignatureRef.current) {
+      setSaveBanner("Сохранено");
+      return;
+    }
+
     const diffSummary = summarizeSheetsDiff(lastSavedSheetsRef.current, cleanSheets);
+    if (!diffSummary) {
+      lastSavedSheetsRef.current = cleanSheets;
+      lastSavedSignatureRef.current = nextSig;
+      setSaveBanner("Сохранено");
+      return;
+    }
 
-    await updateDoc(doc(db, "sheets", activeSheetId), {
-      sheets: cleanSheets,
-      lastUpdatedBy: user.uid,
-      updatedAt: serverTimestamp(),
-    });
+    isSavingRef.current = true;
+    try {
+      await updateDoc(doc(db, "sheets", activeSheetId), {
+        sheets: cleanSheets,
+        lastUpdatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
 
-    await appendHistoryLog(activeSheetId, diffSummary, cleanSheets);
-    lastSavedSheetsRef.current = cleanSheets;
-    setSaveBanner("Сохранено");
+      await appendHistoryLog(activeSheetId, diffSummary, cleanSheets);
+      lastSavedSheetsRef.current = cleanSheets;
+      lastSavedSignatureRef.current = nextSig;
+      setSaveBanner("Сохранено");
+    } finally {
+      isSavingRef.current = false;
+    }
   };
 
   const scheduleSaveSheets = (nextRawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
+
+    const nextSig = buildSheetSignature(nextRawSheets);
+    if (nextSig === lastSavedSignatureRef.current) {
+      return;
+    }
+
     currentSheetsRef.current = nextRawSheets;
     setSaveBanner("Сохранение...");
 
@@ -837,7 +926,7 @@ export default function App() {
         console.error("Ошибка сохранения:", err);
         setSaveBanner("Ошибка сохранения");
       }
-    }, 450);
+    }, 900);
   };
 
   const handleBackToList = async () => {
@@ -1443,7 +1532,6 @@ export default function App() {
         ))}
       </div>
 
-      {/* Видимая панель логов прямо внутри открытой таблицы по нажатию кнопки «Логи» */}
       {showLogsPanel && (
         <div
           style={{
