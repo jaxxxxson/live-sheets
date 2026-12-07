@@ -163,12 +163,14 @@ function formatCellRef(r, c) {
 }
 
 function slugifyTitle(title) {
-  return String(title || "table")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^a-zа-яё0-9_-]/gi, "")
-    .slice(0, 60) || "table";
+  return (
+    String(title || "table")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, "-")
+      .replace(/[^a-zа-яё0-9_-]/gi, "")
+      .slice(0, 60) || "table"
+  );
 }
 
 function setSheetUrl(sheetId, title) {
@@ -511,6 +513,15 @@ export default function App() {
   const [importingExcel, setImportingExcel] = useState(false);
   const [saveState, setSaveState] = useState("");
 
+  // Редактирование названия в списке таблиц
+  const [renamingSheetId, setRenamingSheetId] = useState("");
+  const [renamingSheetValue, setRenamingSheetValue] = useState("");
+
+  // Редактирование названия внутри открытой таблицы
+  const [isRenamingInside, setIsRenamingInside] = useState(false);
+  const [insideTitleValue, setInsideTitleValue] = useState("");
+  const renameNoticeRef = useRef("");
+
   const [showMembersModal, setShowMembersModal] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [historyItems, setHistoryItems] = useState([]);
@@ -629,7 +640,6 @@ export default function App() {
     return () => unsub();
   }, [user, isGlobalAdmin]);
 
-  // Автоматически открываем таблицу из URL/sessionStorage при обновлении страницы
   useEffect(() => {
     if (!user || restoredFromUrlRef.current || sheetsList.length === 0) return;
     const targetId = initialSheetFromUrlRef.current;
@@ -645,6 +655,9 @@ export default function App() {
       isApplyingRemoteRef.current = true;
       setActiveSheetId(found.id);
       setActiveSheetDoc({ ...found, sheets: cleanSheets });
+      setInsideTitleValue(found.title || "");
+      setIsRenamingInside(false);
+      renameNoticeRef.current = "";
       setWorkbookData(cleanSheets);
       currentSheetsRef.current = cleanSheets;
       sessionStartSheetsRef.current = cleanSheets;
@@ -676,6 +689,9 @@ export default function App() {
       }
       const data = { id: snap.id, ...snap.data() };
       setActiveSheetDoc(data);
+      if (!isRenamingInside) {
+        setInsideTitleValue(data.title || "");
+      }
       setSheetUrl(data.id, data.title);
 
       const nextSheets = sanitizeSheets(data.sheets);
@@ -708,7 +724,7 @@ export default function App() {
       unsubSheet();
       unsubHistory();
     };
-  }, [user, activeSheetId, viewMode]);
+  }, [user, activeSheetId, viewMode, isRenamingInside]);
 
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
@@ -761,6 +777,12 @@ export default function App() {
     return ["owner", "admin"].includes(currentUserSheetRole);
   }, [currentUserSheetRole]);
 
+  const canRenameSheet = (sheetItem) => {
+    if (!user || !sheetItem) return false;
+    if (isGlobalAdmin || sheetItem.ownerId === user.uid) return true;
+    return sheetItem.roles?.[user.uid] === "admin";
+  };
+
   const recordExitSaveLog = async (sheetId, summaryText, snapshotSheets) => {
     if (!user || !sheetId || !summaryText) return;
     await addDoc(collection(db, "sheets", sheetId, "history"), {
@@ -771,6 +793,35 @@ export default function App() {
       snapshot: sanitizeSheets(snapshotSheets),
       createdAt: Timestamp.now(),
     });
+  };
+
+  const handleRenameSheet = async (sheetId, currentTitle, rawNextTitle) => {
+    const trimmed = String(rawNextTitle || "").trim();
+    if (!trimmed || trimmed === currentTitle) {
+      setRenamingSheetId("");
+      setIsRenamingInside(false);
+      return;
+    }
+
+    await updateDoc(doc(db, "sheets", sheetId), {
+      title: trimmed,
+      lastUpdatedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    setSheetsList((prev) =>
+      prev.map((item) => (item.id === sheetId ? { ...item, title: trimmed } : item))
+    );
+
+    if (activeSheetId === sheetId) {
+      setActiveSheetDoc((prev) => (prev ? { ...prev, title: trimmed } : prev));
+      setInsideTitleValue(trimmed);
+      setSheetUrl(sheetId, trimmed);
+      renameNoticeRef.current = `переименовано «${currentTitle}» → «${trimmed}»`;
+    }
+
+    setRenamingSheetId("");
+    setIsRenamingInside(false);
   };
 
   const handleAuthSubmit = async (e) => {
@@ -796,6 +847,9 @@ export default function App() {
     isApplyingRemoteRef.current = true;
     setActiveSheetId(sheetObj.id);
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
+    setInsideTitleValue(sheetObj.title || "");
+    setIsRenamingInside(false);
+    renameNoticeRef.current = "";
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
     sessionStartSheetsRef.current = cleanSheets;
@@ -1013,6 +1067,9 @@ export default function App() {
       sessionStartSheetsRef.current,
       cleanFinal
     );
+    const renameSummary = renameNoticeRef.current;
+
+    const combinedSummary = [renameSummary, changesSummary].filter(Boolean).join(", ");
 
     isSavingRef.current = true;
     try {
@@ -1026,11 +1083,12 @@ export default function App() {
         setSaveState("Сохранено");
       }
 
-      if (changesSummary && finalSig !== lastLoggedSignatureRef.current) {
+      if (combinedSummary) {
         lastLoggedSignatureRef.current = finalSig;
+        renameNoticeRef.current = "";
         await recordExitSaveLog(
           activeSheetId,
-          `Сохранено при ${reason}: ${changesSummary}`,
+          `Сохранено при ${reason}: ${combinedSummary}`,
           cleanFinal
         );
         if (advanceBaseline) {
@@ -1374,6 +1432,8 @@ export default function App() {
                     ? "admin"
                     : item.roles?.[user.uid] || "viewer";
                 const membersCount = Object.keys(item.roles || {}).length;
+                const allowRename = canRenameSheet(item);
+                const isEditingTitle = renamingSheetId === item.id;
 
                 return (
                   <div
@@ -1414,24 +1474,62 @@ export default function App() {
                         </span>
                       </div>
 
-                      <div
-                        style={{
-                          fontWeight: 700,
-                          fontSize: 18,
-                          color: "#f9fafb",
-                          marginBottom: 6,
-                          wordBreak: "break-word",
-                        }}
-                      >
-                        {item.title}
-                      </div>
+                      {isEditingTitle ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 8 }}>
+                          <input
+                            type="text"
+                            value={renamingSheetValue}
+                            autoFocus
+                            onChange={(e) => setRenamingSheetValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleRenameSheet(item.id, item.title, renamingSheetValue);
+                              } else if (e.key === "Escape") {
+                                setRenamingSheetId("");
+                              }
+                            }}
+                            style={{ ...ui.input, padding: "8px 11px", fontSize: 14 }}
+                          />
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRenameSheet(item.id, item.title, renamingSheetValue)
+                              }
+                              style={{ ...ui.btnPrimary, padding: "6px 12px", fontSize: 12 }}
+                            >
+                              Сохранить
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingSheetId("")}
+                              style={{ ...ui.btnGhost, padding: "6px 10px", fontSize: 12 }}
+                            >
+                              Отмена
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            fontSize: 18,
+                            color: "#f9fafb",
+                            marginBottom: 6,
+                            wordBreak: "break-word",
+                          }}
+                        >
+                          {item.title}
+                        </div>
+                      )}
 
                       <div style={{ fontSize: 12, color: "#9ca3af" }}>
                         Владелец: {item.ownerEmail || "—"}
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", gap: 10 }}>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                       <button
                         type="button"
                         onClick={() => openSheet(item)}
@@ -1439,6 +1537,19 @@ export default function App() {
                       >
                         Открыть
                       </button>
+
+                      {allowRename && !isEditingTitle && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingSheetId(item.id);
+                            setRenamingSheetValue(item.title || "");
+                          }}
+                          style={{ ...ui.btnGhost, padding: "8px 11px", fontSize: 12 }}
+                        >
+                          Переименовать
+                        </button>
+                      )}
 
                       {(item.ownerId === user.uid || isGlobalAdmin) && (
                         <button
@@ -1566,6 +1677,7 @@ export default function App() {
 
   const onlineUsers = Object.values(presenceMap);
   const sheetRoleEntries = Object.entries(activeSheetDoc?.roles || {});
+  const allowInsideRename = canRenameSheet(activeSheetDoc);
 
   return (
     <div
@@ -1591,14 +1703,76 @@ export default function App() {
           background: "#0d111a",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <button type="button" onClick={handleBackToList} style={ui.btnGhost}>
             ← К списку таблиц
           </button>
 
-          <strong style={{ fontSize: 16, color: "#f9fafb" }}>
-            {activeSheetDoc?.title || "Таблица"}
-          </strong>
+          {isRenamingInside ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <input
+                type="text"
+                value={insideTitleValue}
+                autoFocus
+                onChange={(e) => setInsideTitleValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleRenameSheet(
+                      activeSheetDoc.id,
+                      activeSheetDoc.title,
+                      insideTitleValue
+                    );
+                  } else if (e.key === "Escape") {
+                    setIsRenamingInside(false);
+                    setInsideTitleValue(activeSheetDoc.title || "");
+                  }
+                }}
+                style={{ ...ui.input, padding: "6px 10px", fontSize: 14, width: 200 }}
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  handleRenameSheet(
+                    activeSheetDoc.id,
+                    activeSheetDoc.title,
+                    insideTitleValue
+                  )
+                }
+                style={{ ...ui.btnPrimary, padding: "6px 11px", fontSize: 12 }}
+              >
+                Ок
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRenamingInside(false);
+                  setInsideTitleValue(activeSheetDoc.title || "");
+                }}
+                style={{ ...ui.btnGhost, padding: "6px 9px", fontSize: 12 }}
+              >
+                ✕
+              </button>
+            </div>
+          ) : (
+            <>
+              <strong style={{ fontSize: 16, color: "#f9fafb" }}>
+                {activeSheetDoc?.title || "Таблица"}
+              </strong>
+              {allowInsideRename && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInsideTitleValue(activeSheetDoc?.title || "");
+                    setIsRenamingInside(true);
+                  }}
+                  style={{ ...ui.btnGhost, padding: "5px 10px", fontSize: 12 }}
+                >
+                  Переименовать
+                </button>
+              )}
+            </>
+          )}
 
           <span
             style={{
