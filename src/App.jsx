@@ -17,10 +17,8 @@ import {
   deleteField,
   doc,
   getDocs,
-  limit,
   onSnapshot,
   or,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -215,7 +213,7 @@ function hasMeaningfulCellData(cellObj) {
   );
 }
 
-function sanitizeSheetsForFirestore(sheets) {
+function sanitizeSheets(sheets) {
   if (!Array.isArray(sheets) || sheets.length === 0) {
     return createDefaultSheets();
   }
@@ -261,7 +259,7 @@ function sanitizeSheetsForFirestore(sheets) {
 }
 
 function buildSheetSignature(sheets) {
-  const clean = sanitizeSheetsForFirestore(sheets);
+  const clean = sanitizeSheets(sheets);
   return JSON.stringify(
     clean.map((s) => ({
       name: s.name,
@@ -276,12 +274,13 @@ function buildSheetSignature(sheets) {
   );
 }
 
-function parseExcelBufferToFortuneSheets(arrayBuffer) {
+function parseExcelBuffer(arrayBuffer) {
   const workbook = XLSX.read(arrayBuffer, {
     type: "array",
     cellFormula: true,
     cellNF: true,
     cellText: true,
+    cellStyles: true,
   });
   const sheetNames = workbook.SheetNames || [];
   if (sheetNames.length === 0) {
@@ -304,10 +303,16 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
           const addr = XLSX.utils.encode_cell({ r, c });
           const cell = ws[addr];
           if (!cell) continue;
+
           const hasFormula = Boolean(cell.f);
           const hasValue =
             cell.v !== undefined && cell.v !== null && String(cell.v) !== "";
-          if (!hasFormula && !hasValue) continue;
+          const rawFg = cell?.s?.fgColor?.rgb;
+          const bgHex = rawFg
+            ? `#${String(rawFg).replace(/^#/, "").slice(-6)}`
+            : "";
+
+          if (!hasFormula && !hasValue && !bgHex) continue;
 
           const rawVal = hasValue ? cell.v : "";
           const safeV =
@@ -321,6 +326,9 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
           if (hasFormula) {
             const fStr = String(cell.f).trim();
             cellObj.f = fStr.startsWith("=") ? fStr : `=${fStr}`;
+          }
+          if (bgHex) {
+            cellObj.bg = bgHex;
           }
 
           celldata.push({ r, c, v: cellObj });
@@ -340,68 +348,26 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
   });
 }
 
-function getFieldValue(cell) {
-  if (!cell?.v) return "";
-  if (cell.v.f) return String(cell.v.f);
-  if (cell.v.m !== undefined && cell.v.m !== null && String(cell.v.m) !== "") {
-    return String(cell.v.m);
-  }
-  if (cell.v.v !== undefined && cell.v.v !== null) {
-    return String(cell.v.v);
-  }
-  return "";
-}
+function exportSheetsToExcel(sheets, title = "table") {
+  const clean = sanitizeSheets(sheets);
+  const wb = XLSX.utils.book_new();
 
-// Возвращает только изменения значений полей (ячеек)
-function summarizeFieldChanges(prevSheets, nextSheets) {
-  const prevMap = new Map();
-  (prevSheets || []).forEach((s) => {
-    (s.celldata || []).forEach((cell) => {
-      const val = getFieldValue(cell);
-      if (val !== "") {
-        prevMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, val);
-      }
-    });
-  });
-
-  const nextMap = new Map();
-  (nextSheets || []).forEach((s) => {
-    (s.celldata || []).forEach((cell) => {
-      const val = getFieldValue(cell);
-      if (val !== "") {
-        nextMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, val);
-      }
-    });
-  });
-
-  const changes = [];
-  const allKeys = new Set([...prevMap.keys(), ...nextMap.keys()]);
-  allKeys.forEach((k) => {
-    const beforeVal = prevMap.get(k) ?? "";
-    const afterVal = nextMap.get(k) ?? "";
-    if (beforeVal !== afterVal) {
-      const [, refCode] = k.split("|");
-      changes.push(`${refCode}: «${beforeVal || "пусто"}» → «${afterVal || "пусто"}»`);
+  clean.forEach((sheet, idx) => {
+    const aoa = [];
+    for (const item of sheet.celldata || []) {
+      if (!aoa[item.r]) aoa[item.r] = [];
+      const val =
+        item.v?.f ||
+        (item.v?.v !== undefined && item.v?.v !== null ? item.v.v : item.v?.m ?? "");
+      aoa[item.r][item.c] = val;
     }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const safeName = (sheet.name || `Лист ${idx + 1}`).slice(0, 31);
+    XLSX.utils.book_append_sheet(wb, ws, safeName);
   });
 
-  if (changes.length === 0) return null;
-  if (changes.length <= 4) return changes.join("; ");
-  return `${changes.slice(0, 4).join("; ")} и ещё ${changes.length - 4}`;
-}
-
-function formatLogTime(ts) {
-  if (!ts) return "только что";
-  const date = ts.toDate
-    ? ts.toDate()
-    : new Date(ts.seconds ? ts.seconds * 1000 : ts);
-  return date.toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const cleanFileName = `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.xlsx`;
+  XLSX.writeFile(wb, cleanFileName);
 }
 
 export default function App() {
@@ -423,17 +389,13 @@ export default function App() {
   const [activeSheetId, setActiveSheetId] = useState("");
   const [activeSheetDoc, setActiveSheetDoc] = useState(null);
   const [workbookData, setWorkbookData] = useState(createDefaultSheets());
-  const [workbookResetTick, setWorkbookResetTick] = useState(0);
+  const [workbookKeyTick, setWorkbookKeyTick] = useState(0);
 
   const [newSheetTitle, setNewSheetTitle] = useState("");
   const [importingExcel, setImportingExcel] = useState(false);
-  const [saveBanner, setSaveBanner] = useState("");
+  const [saveState, setSaveState] = useState("");
 
   const [showMembersModal, setShowMembersModal] = useState(false);
-  const [showLogsPanel, setShowLogsPanel] = useState(false);
-  const [historyLogs, setHistoryLogs] = useState([]);
-  const [revertingId, setRevertingId] = useState("");
-
   const [shareEmail, setShareEmail] = useState("");
   const [shareRole, setShareRole] = useState("editor");
   const [shareStatus, setShareStatus] = useState("");
@@ -444,7 +406,6 @@ export default function App() {
   const saveTimerRef = useRef(null);
   const isSavingRef = useRef(false);
   const isApplyingRemoteRef = useRef(false);
-  const lastSavedSheetsRef = useRef([]);
   const lastSavedSignatureRef = useRef("");
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
@@ -541,7 +502,6 @@ export default function App() {
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
       setActiveSheetDoc(null);
-      setHistoryLogs([]);
       return;
     }
 
@@ -555,38 +515,22 @@ export default function App() {
       const data = { id: snap.id, ...snap.data() };
       setActiveSheetDoc(data);
 
-      const nextSheets = sanitizeSheetsForFirestore(data.sheets);
+      const nextSheets = sanitizeSheets(data.sheets);
       const nextSig = buildSheetSignature(nextSheets);
-      lastSavedSheetsRef.current = nextSheets;
       lastSavedSignatureRef.current = nextSig;
 
       if (!isSavingRef.current && data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
         isApplyingRemoteRef.current = true;
         currentSheetsRef.current = nextSheets;
         setWorkbookData(nextSheets);
-        setWorkbookResetTick((t) => t + 1);
+        setWorkbookKeyTick((t) => t + 1);
         setTimeout(() => {
           isApplyingRemoteRef.current = false;
         }, 120);
       }
     });
 
-    const historyQuery = query(
-      collection(db, "sheets", activeSheetId, "history"),
-      orderBy("createdAt", "desc"),
-      limit(50)
-    );
-    const unsubHistory = onSnapshot(historyQuery, (snap) => {
-      const items = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((item) => Boolean(item.summary && String(item.summary).trim()));
-      setHistoryLogs(items);
-    });
-
-    return () => {
-      unsubSheet();
-      unsubHistory();
-    };
+    return () => unsubSheet();
   }, [user, activeSheetId, viewMode]);
 
   useEffect(() => {
@@ -598,16 +542,14 @@ export default function App() {
     const roomRef = ref(rtdb, `presence/${activeSheetId}`);
     const myPresenceRef = ref(rtdb, `presence/${activeSheetId}/${user.uid}`);
 
-    const payload = {
+    set(myPresenceRef, {
       uid: user.uid,
       name: user.displayName || user.email?.split("@")[0] || "Участник",
       email: user.email || "",
       color: userColor,
       activeCell: activeCellRef,
       onlineAt: Date.now(),
-    };
-
-    set(myPresenceRef, payload);
+    });
     onDisconnect(myPresenceRef).remove();
 
     const unsub = onValue(roomRef, (snap) => {
@@ -622,8 +564,9 @@ export default function App() {
 
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") return;
-    const cellRef = ref(rtdb, `presence/${activeSheetId}/${user.uid}/activeCell`);
-    set(cellRef, activeCellRef).catch(() => {});
+    set(ref(rtdb, `presence/${activeSheetId}/${user.uid}/activeCell`), activeCellRef).catch(
+      () => {}
+    );
   }, [activeCellRef, user, activeSheetId, viewMode]);
 
   const currentUserSheetRole = useMemo(() => {
@@ -640,19 +583,6 @@ export default function App() {
   const canManageSheetMembers = useMemo(() => {
     return ["owner", "admin"].includes(currentUserSheetRole);
   }, [currentUserSheetRole]);
-
-  const appendHistoryLog = async (sheetId, summaryText, snapshotSheets) => {
-    if (!user || !sheetId || !summaryText) return;
-    const cleanSnapshot = sanitizeSheetsForFirestore(snapshotSheets);
-    await addDoc(collection(db, "sheets", sheetId, "history"), {
-      actorUid: user.uid,
-      actorEmail: user.email || "Участник",
-      actorName: user.displayName || user.email?.split("@")[0] || "Участник",
-      summary: summaryText,
-      snapshot: cleanSnapshot,
-      createdAt: serverTimestamp(),
-    });
-  };
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
@@ -672,18 +602,16 @@ export default function App() {
   };
 
   const openSheet = (sheetObj) => {
-    const cleanSheets = sanitizeSheetsForFirestore(sheetObj.sheets);
-    const cleanSig = buildSheetSignature(cleanSheets);
+    const cleanSheets = sanitizeSheets(sheetObj.sheets);
     isApplyingRemoteRef.current = true;
     setActiveSheetId(sheetObj.id);
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
-    lastSavedSheetsRef.current = cleanSheets;
-    lastSavedSignatureRef.current = cleanSig;
-    setWorkbookResetTick((t) => t + 1);
+    lastSavedSignatureRef.current = buildSheetSignature(cleanSheets);
+    setWorkbookKeyTick((t) => t + 1);
     setShareStatus("");
-    setSaveBanner("");
+    setSaveState("");
     setShowMembersModal(false);
     setViewMode("sheet");
     setTimeout(() => {
@@ -695,7 +623,7 @@ export default function App() {
     e.preventDefault();
     if (!user) return;
     const title = newSheetTitle.trim() || `Таблица ${sheetsList.length + 1}`;
-    const initialSheets = sanitizeSheetsForFirestore(createDefaultSheets());
+    const initialSheets = createDefaultSheets();
     const payload = {
       title,
       ownerId: user.uid,
@@ -718,8 +646,8 @@ export default function App() {
     setImportingExcel(true);
     try {
       const buffer = await file.arrayBuffer();
-      const parsedSheets = sanitizeSheetsForFirestore(parseExcelBufferToFortuneSheets(buffer));
-      const cleanTitle = file.name.replace(/\.(xlsx|xls|csv)$/i, "") || "Импорт из Excel";
+      const parsedSheets = sanitizeSheets(parseExcelBuffer(buffer));
+      const cleanTitle = file.name.replace(/\.(xlsx|xls|csv)$/i, "") || "Таблица из Excel";
 
       const payload = {
         title: cleanTitle,
@@ -734,12 +662,6 @@ export default function App() {
       };
 
       const docRef = await addDoc(collection(db, "sheets"), payload);
-      await appendHistoryLog(
-        docRef.id,
-        `Импортирован файл «${file.name}»`,
-        parsedSheets
-      );
-
       setSheetsList((prev) => [
         {
           id: docRef.id,
@@ -765,43 +687,6 @@ export default function App() {
     if (activeSheetId === sheetId) {
       setActiveSheetId("");
       setViewMode("list");
-    }
-  };
-
-  const handleRollbackToLog = async (logEntry) => {
-    if (!activeSheetId || !canEdit || !Array.isArray(logEntry.snapshot)) return;
-    setRevertingId(logEntry.id);
-    isSavingRef.current = true;
-    try {
-      const restoredSheets = sanitizeSheetsForFirestore(logEntry.snapshot);
-      const restoredSig = buildSheetSignature(restoredSheets);
-      const diffSummary = summarizeFieldChanges(lastSavedSheetsRef.current, restoredSheets);
-
-      await updateDoc(doc(db, "sheets", activeSheetId), {
-        sheets: restoredSheets,
-        lastUpdatedBy: user.uid,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (diffSummary) {
-        await appendHistoryLog(activeSheetId, diffSummary, restoredSheets);
-      }
-
-      isApplyingRemoteRef.current = true;
-      currentSheetsRef.current = restoredSheets;
-      lastSavedSheetsRef.current = restoredSheets;
-      lastSavedSignatureRef.current = restoredSig;
-      setWorkbookData(restoredSheets);
-      setWorkbookResetTick((t) => t + 1);
-      setSaveBanner(`Откат к ${formatLogTime(logEntry.createdAt)}`);
-      setTimeout(() => {
-        isApplyingRemoteRef.current = false;
-      }, 120);
-    } catch (err) {
-      alert(`Ошибка отката: ${err.message}`);
-    } finally {
-      isSavingRef.current = false;
-      setRevertingId("");
     }
   };
 
@@ -855,18 +740,16 @@ export default function App() {
     });
   };
 
-  const flushSaveNow = async (rawSheets) => {
+  const saveSheetsToCloud = async (rawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
 
-    const cleanSheets = sanitizeSheetsForFirestore(rawSheets);
+    const cleanSheets = sanitizeSheets(rawSheets);
     const nextSig = buildSheetSignature(cleanSheets);
 
     if (nextSig === lastSavedSignatureRef.current) {
-      setSaveBanner("Сохранено");
+      setSaveState("Сохранено");
       return;
     }
-
-    const fieldChangesSummary = summarizeFieldChanges(lastSavedSheetsRef.current, cleanSheets);
 
     isSavingRef.current = true;
     try {
@@ -875,43 +758,35 @@ export default function App() {
         lastUpdatedBy: user.uid,
         updatedAt: serverTimestamp(),
       });
-
-      // Пишем в лог только если изменилось значение полей
-      if (fieldChangesSummary) {
-        await appendHistoryLog(activeSheetId, fieldChangesSummary, cleanSheets);
-      }
-
-      lastSavedSheetsRef.current = cleanSheets;
       lastSavedSignatureRef.current = nextSig;
-      setSaveBanner("Сохранено");
+      setSaveState("Сохранено");
     } finally {
       isSavingRef.current = false;
     }
   };
 
-  const scheduleSaveSheets = (nextRawSheets) => {
+  const handleWorkbookChange = (nextRawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
 
+    currentSheetsRef.current = nextRawSheets;
     const nextSig = buildSheetSignature(nextRawSheets);
     if (nextSig === lastSavedSignatureRef.current) {
       return;
     }
 
-    currentSheetsRef.current = nextRawSheets;
-    setSaveBanner("Сохранение...");
-
+    setSaveState("Сохранение...");
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
     }
 
     saveTimerRef.current = setTimeout(async () => {
       try {
-        await flushSaveNow(currentSheetsRef.current);
+        await saveSheetsToCloud(currentSheetsRef.current);
       } catch (err) {
         console.error("Ошибка сохранения:", err);
-        setSaveBanner("Ошибка сохранения");
+        setSaveState("Ошибка сохранения");
       }
-    }, 1200);
+    }, 800);
   };
 
   const handleBackToList = async () => {
@@ -919,7 +794,7 @@ export default function App() {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
       try {
-        await flushSaveNow(currentSheetsRef.current);
+        await saveSheetsToCloud(currentSheetsRef.current);
       } catch (err) {
         console.error(err);
       }
@@ -957,7 +832,7 @@ export default function App() {
               marginBottom: 8,
             }}
           >
-            LIVE SHEETS CLOUD
+            LIVE SHEETS
           </div>
           <h2 style={{ margin: "0 0 20px", fontSize: 24, fontWeight: 700, color: "#f9fafb" }}>
             {isRegister ? "Создать аккаунт" : "Вход в систему"}
@@ -1164,7 +1039,7 @@ export default function App() {
                 onClick={() => excelInputRef.current?.click()}
                 style={ui.btnAccentOutline}
               >
-                {importingExcel ? "Импорт файла..." : "Импорт Excel (.xlsx / .xls)"}
+                {importingExcel ? "Импорт файла..." : "Загрузить Excel (.xlsx / .xls / .csv)"}
               </button>
             </div>
           </div>
@@ -1436,9 +1311,9 @@ export default function App() {
             {ROLE_LABELS[currentUserSheetRole] || "Просмотр"}
           </span>
 
-          {saveBanner && (
+          {saveState && (
             <span style={{ fontSize: 12, color: "#fbbf24", fontWeight: 500 }}>
-              {saveBanner}
+              {saveState}
             </span>
           )}
         </div>
@@ -1450,22 +1325,15 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowLogsPanel((v) => !v)}
-            style={
-              showLogsPanel
-                ? { ...ui.btnPrimary, padding: "9px 15px", fontSize: 13 }
-                : ui.btnAccentOutline
-            }
+            onClick={() => exportSheetsToExcel(currentSheetsRef.current, activeSheetDoc?.title)}
+            style={ui.btnAccentOutline}
           >
-            Логи ({historyLogs.length})
+            Экспорт .xlsx
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setShowMembersModal((v) => !v);
-              setShowLogsPanel(false);
-            }}
+            onClick={() => setShowMembersModal((v) => !v)}
             style={{ ...ui.btnPrimary, padding: "9px 14px", fontSize: 13 }}
           >
             Участники и права ({sheetRoleEntries.length})
@@ -1516,92 +1384,6 @@ export default function App() {
           </span>
         ))}
       </div>
-
-      {showLogsPanel && (
-        <div
-          style={{
-            padding: "14px 20px",
-            background: "#111622",
-            borderBottom: "1px solid rgba(251, 191, 36, 0.3)",
-            maxHeight: 260,
-            overflowY: "auto",
-          }}
-        >
-          <div style={{ maxWidth: 960, margin: "0 auto" }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 10,
-              }}
-            >
-              <strong style={{ fontSize: 14, color: "#fbbf24" }}>
-                Изменения полей таблицы «{activeSheetDoc?.title}»
-              </strong>
-              <button
-                type="button"
-                onClick={() => setShowLogsPanel(false)}
-                style={{ ...ui.btnGhost, padding: "4px 10px" }}
-              >
-                Скрыть логи
-              </button>
-            </div>
-
-            {historyLogs.length === 0 ? (
-              <div style={{ fontSize: 13, color: "#9ca3af" }}>
-                Изменений полей пока нет.
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                {historyLogs.map((entry, idx) => (
-                  <div
-                    key={entry.id}
-                    style={{
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      padding: "9px 14px",
-                      background: "#0d111a",
-                      borderRadius: 10,
-                      border: "1px solid rgba(255, 255, 255, 0.07)",
-                      fontSize: 13,
-                    }}
-                  >
-                    <div style={{ flex: 1, minWidth: 220 }}>
-                      <div style={{ color: "#f9fafb", fontWeight: 600 }}>
-                        {entry.summary}
-                      </div>
-                      <div style={{ color: "#9ca3af", fontSize: 12, marginTop: 2 }}>
-                        {entry.actorName || entry.actorEmail} ({entry.actorEmail}) •{" "}
-                        {formatLogTime(entry.createdAt)}
-                      </div>
-                    </div>
-
-                    {canEdit && idx > 0 && Array.isArray(entry.snapshot) && (
-                      <button
-                        type="button"
-                        disabled={revertingId === entry.id}
-                        onClick={() => handleRollbackToLog(entry)}
-                        style={ui.btnAccentOutline}
-                      >
-                        {revertingId === entry.id ? "Откат..." : "Откатить"}
-                      </button>
-                    )}
-                    {idx === 0 && (
-                      <span style={{ fontSize: 11, color: "#6ee7b7", fontWeight: 600 }}>
-                        ПОСЛЕДНЕЕ
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {showMembersModal && activeSheetDoc && (
         <div
@@ -1742,13 +1524,10 @@ export default function App() {
       <div style={{ flex: 1, minHeight: 0 }}>
         {activeSheetDoc && (
           <Workbook
-            key={`${activeSheetDoc.id}-${workbookResetTick}`}
+            key={`${activeSheetDoc.id}-${workbookKeyTick}`}
             data={workbookData}
             allowEdit={canEdit}
-            onChange={(nextData) => {
-              currentSheetsRef.current = nextData;
-              scheduleSaveSheets(nextData);
-            }}
+            onChange={handleWorkbookChange}
             hooks={{
               afterSelectSeries: (_sheet, range) => {
                 const first = Array.isArray(range) ? range[0] : null;
