@@ -340,59 +340,54 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
   });
 }
 
-function summarizeSheetsDiff(prevSheets, nextSheets) {
+function getFieldValue(cell) {
+  if (!cell?.v) return "";
+  if (cell.v.f) return String(cell.v.f);
+  if (cell.v.m !== undefined && cell.v.m !== null && String(cell.v.m) !== "") {
+    return String(cell.v.m);
+  }
+  if (cell.v.v !== undefined && cell.v.v !== null) {
+    return String(cell.v.v);
+  }
+  return "";
+}
+
+// Возвращает только изменения значений полей (ячеек)
+function summarizeFieldChanges(prevSheets, nextSheets) {
   const prevMap = new Map();
   (prevSheets || []).forEach((s) => {
     (s.celldata || []).forEach((cell) => {
-      prevMap.set(
-        `${s.name}|${formatCellRef(cell.r, cell.c)}`,
-        JSON.stringify({
-          val: cell.v?.f || cell.v?.m || cell.v?.v || "",
-          bg: cell.v?.bg || "",
-          fc: cell.v?.fc || "",
-        })
-      );
+      const val = getFieldValue(cell);
+      if (val !== "") {
+        prevMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, val);
+      }
     });
   });
 
   const nextMap = new Map();
   (nextSheets || []).forEach((s) => {
     (s.celldata || []).forEach((cell) => {
-      nextMap.set(
-        `${s.name}|${formatCellRef(cell.r, cell.c)}`,
-        JSON.stringify({
-          val: cell.v?.f || cell.v?.m || cell.v?.v || "",
-          bg: cell.v?.bg || "",
-          fc: cell.v?.fc || "",
-        })
-      );
+      const val = getFieldValue(cell);
+      if (val !== "") {
+        nextMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, val);
+      }
     });
   });
 
   const changes = [];
   const allKeys = new Set([...prevMap.keys(), ...nextMap.keys()]);
   allKeys.forEach((k) => {
-    const beforeRaw = prevMap.get(k);
-    const afterRaw = nextMap.get(k);
-    if (beforeRaw !== afterRaw) {
+    const beforeVal = prevMap.get(k) ?? "";
+    const afterVal = nextMap.get(k) ?? "";
+    if (beforeVal !== afterVal) {
       const [, refCode] = k.split("|");
-      const beforeObj = beforeRaw ? JSON.parse(beforeRaw) : { val: "", bg: "" };
-      const afterObj = afterRaw ? JSON.parse(afterRaw) : { val: "", bg: "" };
-      if (beforeObj.val !== afterObj.val) {
-        changes.push(
-          `${refCode}: «${beforeObj.val || "пусто"}» → «${afterObj.val || "пусто"}»`
-        );
-      } else if (beforeObj.bg !== afterObj.bg) {
-        changes.push(`${refCode}: заливка изменена`);
-      } else {
-        changes.push(`${refCode}: оформление обновлено`);
-      }
+      changes.push(`${refCode}: «${beforeVal || "пусто"}» → «${afterVal || "пусто"}»`);
     }
   });
 
   if (changes.length === 0) return null;
-  if (changes.length <= 3) return changes.join("; ");
-  return `${changes.slice(0, 3).join("; ")} и ещё ${changes.length - 3}`;
+  if (changes.length <= 4) return changes.join("; ");
+  return `${changes.slice(0, 4).join("; ")} и ещё ${changes.length - 4}`;
 }
 
 function formatLogTime(ts) {
@@ -582,7 +577,10 @@ export default function App() {
       limit(50)
     );
     const unsubHistory = onSnapshot(historyQuery, (snap) => {
-      setHistoryLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((item) => Boolean(item.summary && String(item.summary).trim()));
+      setHistoryLogs(items);
     });
 
     return () => {
@@ -710,7 +708,6 @@ export default function App() {
       updatedAt: serverTimestamp(),
     };
     const docRef = await addDoc(collection(db, "sheets"), payload);
-    await appendHistoryLog(docRef.id, "Создана новая таблица", initialSheets);
     setNewSheetTitle("");
     openSheet({ id: docRef.id, ...payload, sheets: initialSheets });
   };
@@ -739,7 +736,7 @@ export default function App() {
       const docRef = await addDoc(collection(db, "sheets"), payload);
       await appendHistoryLog(
         docRef.id,
-        `Импортирован файл «${file.name}» (листов: ${parsedSheets.length})`,
+        `Импортирован файл «${file.name}»`,
         parsedSheets
       );
 
@@ -778,6 +775,7 @@ export default function App() {
     try {
       const restoredSheets = sanitizeSheetsForFirestore(logEntry.snapshot);
       const restoredSig = buildSheetSignature(restoredSheets);
+      const diffSummary = summarizeFieldChanges(lastSavedSheetsRef.current, restoredSheets);
 
       await updateDoc(doc(db, "sheets", activeSheetId), {
         sheets: restoredSheets,
@@ -785,11 +783,9 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
-      await appendHistoryLog(
-        activeSheetId,
-        `Откат к версии от ${formatLogTime(logEntry.createdAt)} (${logEntry.actorName})`,
-        restoredSheets
-      );
+      if (diffSummary) {
+        await appendHistoryLog(activeSheetId, diffSummary, restoredSheets);
+      }
 
       isApplyingRemoteRef.current = true;
       currentSheetsRef.current = restoredSheets;
@@ -870,13 +866,7 @@ export default function App() {
       return;
     }
 
-    const diffSummary = summarizeSheetsDiff(lastSavedSheetsRef.current, cleanSheets);
-    if (!diffSummary) {
-      lastSavedSheetsRef.current = cleanSheets;
-      lastSavedSignatureRef.current = nextSig;
-      setSaveBanner("Сохранено");
-      return;
-    }
+    const fieldChangesSummary = summarizeFieldChanges(lastSavedSheetsRef.current, cleanSheets);
 
     isSavingRef.current = true;
     try {
@@ -886,7 +876,11 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
-      await appendHistoryLog(activeSheetId, diffSummary, cleanSheets);
+      // Пишем в лог только если изменилось значение полей
+      if (fieldChangesSummary) {
+        await appendHistoryLog(activeSheetId, fieldChangesSummary, cleanSheets);
+      }
+
       lastSavedSheetsRef.current = cleanSheets;
       lastSavedSignatureRef.current = nextSig;
       setSaveBanner("Сохранено");
@@ -917,7 +911,7 @@ export default function App() {
         console.error("Ошибка сохранения:", err);
         setSaveBanner("Ошибка сохранения");
       }
-    }, 900);
+    }, 1200);
   };
 
   const handleBackToList = async () => {
@@ -1543,7 +1537,7 @@ export default function App() {
               }}
             >
               <strong style={{ fontSize: 14, color: "#fbbf24" }}>
-                Логи изменений таблицы «{activeSheetDoc?.title}»
+                Изменения полей таблицы «{activeSheetDoc?.title}»
               </strong>
               <button
                 type="button"
@@ -1556,7 +1550,7 @@ export default function App() {
 
             {historyLogs.length === 0 ? (
               <div style={{ fontSize: 13, color: "#9ca3af" }}>
-                Пока нет записей в логах. Отредактируйте ячейку — лог появится здесь.
+                Изменений полей пока нет.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
@@ -1578,7 +1572,7 @@ export default function App() {
                   >
                     <div style={{ flex: 1, minWidth: 220 }}>
                       <div style={{ color: "#f9fafb", fontWeight: 600 }}>
-                        {entry.summary || "Изменение"}
+                        {entry.summary}
                       </div>
                       <div style={{ color: "#9ca3af", fontSize: 12, marginTop: 2 }}>
                         {entry.actorName || entry.actorEmail} ({entry.actorEmail}) •{" "}
