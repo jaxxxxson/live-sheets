@@ -61,7 +61,7 @@ const ui = {
     justifyContent: "space-between",
     padding: "14px 24px",
     borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
-    background: "rgba(13, 17, 26, 0.85)",
+    background: "rgba(13, 17, 26, 0.88)",
     backdropFilter: "blur(14px)",
     position: "sticky",
     top: 0,
@@ -106,7 +106,7 @@ const ui = {
     whiteSpace: "nowrap",
   },
   btnGhost: {
-    padding: "10px 14px",
+    padding: "9px 14px",
     borderRadius: 10,
     border: "1px solid rgba(255, 255, 255, 0.12)",
     background: "rgba(255, 255, 255, 0.04)",
@@ -117,13 +117,13 @@ const ui = {
     whiteSpace: "nowrap",
   },
   btnAccentOutline: {
-    padding: "11px 16px",
+    padding: "9px 15px",
     borderRadius: 10,
     border: "1px solid rgba(251, 191, 36, 0.45)",
-    background: "rgba(251, 191, 36, 0.1)",
+    background: "rgba(251, 191, 36, 0.12)",
     color: "#fcd34d",
     fontWeight: 600,
-    fontSize: 14,
+    fontSize: 13,
     cursor: "pointer",
     whiteSpace: "nowrap",
   },
@@ -164,42 +164,37 @@ function createDefaultSheets() {
       color: "",
       status: 1,
       order: 0,
-      row: 40,
-      column: 18,
+      row: 50,
+      column: 20,
       celldata: [],
     },
   ];
 }
 
-function sanitizeCellValue(val) {
+function sanitizeCellObject(val) {
   if (val === null || val === undefined) {
     return { v: "", m: "" };
   }
   if (typeof val === "object") {
-    const clean = {};
-    if (val.v !== undefined && val.v !== null) {
-      clean.v = typeof val.v === "boolean" || typeof val.v === "number" ? val.v : String(val.v);
-    } else {
-      clean.v = "";
-    }
-    if (val.m !== undefined && val.m !== null) {
-      clean.m = String(val.m);
-    } else {
-      clean.m = String(clean.v);
-    }
+    const rawV = val.v !== undefined && val.v !== null ? val.v : "";
+    const safeV =
+      typeof rawV === "number" || typeof rawV === "boolean" ? rawV : String(rawV);
+    const safeM =
+      val.m !== undefined && val.m !== null ? String(val.m) : String(safeV);
+    const obj = { v: safeV, m: safeM };
     if (val.f) {
-      clean.f = String(val.f).startsWith("=") ? String(val.f) : `=${val.f}`;
+      const fStr = String(val.f).trim();
+      if (fStr) obj.f = fStr.startsWith("=") ? fStr : `=${fStr}`;
     }
-    if (val.bg) clean.bg = String(val.bg);
-    if (val.fc) clean.fc = String(val.fc);
-    if (val.bl === 1 || val.bl === 0) clean.bl = val.bl;
-    if (val.it === 1 || val.it === 0) clean.it = val.it;
-    return clean;
+    if (val.bg) obj.bg = String(val.bg);
+    if (val.fc) obj.fc = String(val.fc);
+    if (val.bl === 1 || val.bl === 0) obj.bl = val.bl;
+    if (val.it === 1 || val.it === 0) obj.it = val.it;
+    return obj;
   }
-  return {
-    v: typeof val === "boolean" || typeof val === "number" ? val : String(val),
-    m: String(val),
-  };
+  const safeVal =
+    typeof val === "number" || typeof val === "boolean" ? val : String(val);
+  return { v: safeVal, m: String(safeVal) };
 }
 
 function sanitizeSheetsForFirestore(sheets) {
@@ -219,24 +214,26 @@ function sanitizeSheetsForFirestore(sheets) {
         celldata.push({
           r: item.r,
           c: item.c,
-          v: sanitizeCellValue(item.v),
+          v: sanitizeCellObject(item.v),
         });
       });
     }
 
-    if (celldata.length === 0 && Array.isArray(sheet.data)) {
+    if (Array.isArray(sheet.data)) {
       sheet.data.forEach((rowArr, r) => {
         if (!Array.isArray(rowArr)) return;
         rowArr.forEach((cellVal, c) => {
-          if (cellVal === null || cellVal === undefined || cellVal === "") return;
+          if (cellVal === null || cellVal === undefined) return;
           const key = `${r}:${c}`;
-          if (seen.has(key)) return;
-          seen.add(key);
-          celldata.push({
-            r,
-            c,
-            v: sanitizeCellValue(cellVal),
-          });
+          const sanitized = sanitizeCellObject(cellVal);
+          if (sanitized.v === "" && sanitized.m === "" && !sanitized.f) return;
+          if (seen.has(key)) {
+            const idx = celldata.findIndex((x) => x.r === r && x.c === c);
+            if (idx >= 0) celldata[idx].v = sanitized;
+          } else {
+            seen.add(key);
+            celldata.push({ r, c, v: sanitized });
+          }
         });
       });
     }
@@ -244,17 +241,17 @@ function sanitizeSheetsForFirestore(sheets) {
     return {
       name: String(sheet.name || `Лист ${index + 1}`),
       color: String(sheet.color || ""),
-      status: index === 0 ? 1 : 0,
+      status: sheet.status === 1 ? 1 : index === 0 ? 1 : 0,
       order: typeof sheet.order === "number" ? sheet.order : index,
-      row: Math.max(Number(sheet.row) || 40, 30),
-      column: Math.max(Number(sheet.column) || 18, 15),
+      row: Math.max(Number(sheet.row) || 50, 30),
+      column: Math.max(Number(sheet.column) || 20, 15),
       celldata,
     };
   });
 }
 
 function parseExcelBufferToFortuneSheets(arrayBuffer) {
-  const workbook = XLSX.read(arrayBuffer, { type: "array" });
+  const workbook = XLSX.read(arrayBuffer, { type: "array", cellFormula: true, cellNF: true, cellText: true });
   const sheetNames = workbook.SheetNames || [];
   if (sheetNames.length === 0) {
     return createDefaultSheets();
@@ -262,36 +259,52 @@ function parseExcelBufferToFortuneSheets(arrayBuffer) {
 
   return sheetNames.map((sheetName, idx) => {
     const ws = workbook.Sheets[sheetName];
-    const refRange = ws["!ref"] ? XLSX.utils.decode_range(ws["!ref"]) : { e: { r: 30, c: 15 } };
     const celldata = [];
+    let maxR = 25;
+    let maxC = 12;
 
-    Object.keys(ws).forEach((key) => {
-      if (key.startsWith("!")) return;
-      const cell = ws[key];
-      if (!cell || (cell.v === undefined && !cell.f)) return;
-      const decoded = XLSX.utils.decode_cell(key);
-      const rawVal = cell.v !== undefined ? cell.v : "";
-      const cellObj = {
-        v: typeof rawVal === "boolean" || typeof rawVal === "number" ? rawVal : String(rawVal),
-        m: cell.w !== undefined ? String(cell.w) : String(rawVal),
-      };
-      if (cell.f) {
-        cellObj.f = String(cell.f).startsWith("=") ? String(cell.f) : `=${cell.f}`;
+    if (ws && ws["!ref"]) {
+      const range = XLSX.utils.decode_range(ws["!ref"]);
+      maxR = Math.max(maxR, range.e.r);
+      maxC = Math.max(maxC, range.e.c);
+
+      for (let r = range.s.r; r <= range.e.r; r += 1) {
+        for (let c = range.s.c; c <= range.e.c; c += 1) {
+          const addr = XLSX.utils.encode_cell({ r, c });
+          const cell = ws[addr];
+          if (!cell) continue;
+          const hasFormula = Boolean(cell.f);
+          const hasValue = cell.v !== undefined && cell.v !== null && String(cell.v) !== "";
+          if (!hasFormula && !hasValue) continue;
+
+          const rawVal = hasValue ? cell.v : "";
+          const safeV =
+            typeof rawVal === "number" || typeof rawVal === "boolean"
+              ? rawVal
+              : String(rawVal);
+          const safeM =
+            cell.w !== undefined && cell.w !== null
+              ? String(cell.w)
+              : String(safeV);
+
+          const cellObj = { v: safeV, m: safeM };
+          if (hasFormula) {
+            const fStr = String(cell.f).trim();
+            cellObj.f = fStr.startsWith("=") ? fStr : `=${fStr}`;
+          }
+
+          celldata.push({ r, c, v: cellObj });
+        }
       }
-      celldata.push({
-        r: decoded.r,
-        c: decoded.c,
-        v: cellObj,
-      });
-    });
+    }
 
     return {
       name: String(sheetName || `Лист ${idx + 1}`),
       color: "",
       status: idx === 0 ? 1 : 0,
       order: idx,
-      row: Math.max(refRange.e.r + 15, 40),
-      column: Math.max(refRange.e.c + 8, 18),
+      row: Math.max(maxR + 20, 50),
+      column: Math.max(maxC + 10, 20),
       celldata,
     };
   });
@@ -301,14 +314,20 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
   const prevMap = new Map();
   (prevSheets || []).forEach((s) => {
     (s.celldata || []).forEach((cell) => {
-      prevMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, String(cell.v?.m ?? cell.v?.v ?? ""));
+      prevMap.set(
+        `${s.name}|${formatCellRef(cell.r, cell.c)}`,
+        String(cell.v?.f || cell.v?.m || cell.v?.v || "")
+      );
     });
   });
 
   const nextMap = new Map();
   (nextSheets || []).forEach((s) => {
     (s.celldata || []).forEach((cell) => {
-      nextMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, String(cell.v?.m ?? cell.v?.v ?? ""));
+      nextMap.set(
+        `${s.name}|${formatCellRef(cell.r, cell.c)}`,
+        String(cell.v?.f || cell.v?.m || cell.v?.v || "")
+      );
     });
   });
 
@@ -324,7 +343,7 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
   });
 
   if (changes.length === 0) {
-    return "Обновлена структура или оформление таблицы";
+    return "Обновлена таблица";
   }
   if (changes.length <= 3) {
     return changes.join("; ");
@@ -334,7 +353,9 @@ function summarizeSheetsDiff(prevSheets, nextSheets) {
 
 function formatLogTime(ts) {
   if (!ts) return "только что";
-  const date = ts.toDate ? ts.toDate() : new Date(ts.seconds ? ts.seconds * 1000 : ts);
+  const date = ts.toDate
+    ? ts.toDate()
+    : new Date(ts.seconds ? ts.seconds * 1000 : ts);
   return date.toLocaleString("ru-RU", {
     day: "2-digit",
     month: "2-digit",
@@ -363,14 +384,14 @@ export default function App() {
   const [activeSheetId, setActiveSheetId] = useState("");
   const [activeSheetDoc, setActiveSheetDoc] = useState(null);
   const [workbookData, setWorkbookData] = useState(createDefaultSheets());
-  const [workbookKey, setWorkbookKey] = useState(0);
+  const [workbookResetTick, setWorkbookResetTick] = useState(0);
 
   const [newSheetTitle, setNewSheetTitle] = useState("");
   const [importingExcel, setImportingExcel] = useState(false);
   const [saveBanner, setSaveBanner] = useState("");
 
   const [showMembersModal, setShowMembersModal] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showLogsPanel, setShowLogsPanel] = useState(false);
   const [historyLogs, setHistoryLogs] = useState([]);
   const [revertingId, setRevertingId] = useState("");
 
@@ -382,8 +403,9 @@ export default function App() {
   const [activeCellRef, setActiveCellRef] = useState("A1");
 
   const saveTimerRef = useRef(null);
-  const isRemoteUpdateRef = useRef(false);
+  const isApplyingRemoteRef = useRef(false);
   const lastSavedSheetsRef = useRef([]);
+  const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
   const userColor = useMemo(() => {
@@ -495,21 +517,22 @@ export default function App() {
       const nextSheets = sanitizeSheetsForFirestore(data.sheets);
       lastSavedSheetsRef.current = nextSheets;
 
-      const isFromSelf = data.lastUpdatedBy === user.uid;
-      if (!isFromSelf || workbookKey === 0) {
-        isRemoteUpdateRef.current = true;
+      // Применяем данные из Firestore только если изменение пришло от другого пользователя
+      if (data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
+        isApplyingRemoteRef.current = true;
+        currentSheetsRef.current = nextSheets;
         setWorkbookData(nextSheets);
-        setWorkbookKey((k) => k + 1);
+        setWorkbookResetTick((t) => t + 1);
         setTimeout(() => {
-          isRemoteUpdateRef.current = false;
-        }, 120);
+          isApplyingRemoteRef.current = false;
+        }, 80);
       }
     });
 
     const historyQuery = query(
       collection(db, "sheets", activeSheetId, "history"),
       orderBy("createdAt", "desc"),
-      limit(40)
+      limit(50)
     );
     const unsubHistory = onSnapshot(historyQuery, (snap) => {
       setHistoryLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -605,15 +628,20 @@ export default function App() {
 
   const openSheet = (sheetObj) => {
     const cleanSheets = sanitizeSheetsForFirestore(sheetObj.sheets);
+    isApplyingRemoteRef.current = true;
     setActiveSheetId(sheetObj.id);
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
+    currentSheetsRef.current = cleanSheets;
     lastSavedSheetsRef.current = cleanSheets;
-    setWorkbookKey((k) => k + 1);
+    setWorkbookResetTick((t) => t + 1);
     setShareStatus("");
     setSaveBanner("");
-    setShowHistoryModal(false);
+    setShowMembersModal(false);
     setViewMode("sheet");
+    setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 80);
   };
 
   const handleCreateSheet = async (e) => {
@@ -621,33 +649,21 @@ export default function App() {
     if (!user) return;
     const title = newSheetTitle.trim() || `Таблица ${sheetsList.length + 1}`;
     const initialSheets = sanitizeSheetsForFirestore(createDefaultSheets());
-    const docRef = await addDoc(collection(db, "sheets"), {
-      title,
-      ownerId: user.uid,
-      ownerEmail: user.email || "",
-      roles: {
-        [user.uid]: "admin",
-      },
-      memberEmails: {
-        [user.uid]: user.email || "",
-      },
-      sheets: initialSheets,
-      lastUpdatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await appendHistoryLog(docRef.id, "Создана новая таблица", initialSheets);
-    setNewSheetTitle("");
-    openSheet({
-      id: docRef.id,
+    const payload = {
       title,
       ownerId: user.uid,
       ownerEmail: user.email || "",
       roles: { [user.uid]: "admin" },
       memberEmails: { [user.uid]: user.email || "" },
       sheets: initialSheets,
-    });
+      lastUpdatedBy: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const docRef = await addDoc(collection(db, "sheets"), payload);
+    await appendHistoryLog(docRef.id, "Создана новая таблица", initialSheets);
+    setNewSheetTitle("");
+    openSheet({ id: docRef.id, ...payload, sheets: initialSheets });
   };
 
   const handleExcelUpload = async (e) => {
@@ -659,23 +675,19 @@ export default function App() {
       const parsedSheets = sanitizeSheetsForFirestore(parseExcelBufferToFortuneSheets(buffer));
       const cleanTitle = file.name.replace(/\.(xlsx|xls|csv)$/i, "") || "Импорт из Excel";
 
-      const newSheetPayload = {
+      const payload = {
         title: cleanTitle,
         ownerId: user.uid,
         ownerEmail: user.email || "",
-        roles: {
-          [user.uid]: "admin",
-        },
-        memberEmails: {
-          [user.uid]: user.email || "",
-        },
+        roles: { [user.uid]: "admin" },
+        memberEmails: { [user.uid]: user.email || "" },
         sheets: parsedSheets,
         lastUpdatedBy: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
-      const docRef = await addDoc(collection(db, "sheets"), newSheetPayload);
+      const docRef = await addDoc(collection(db, "sheets"), payload);
       await appendHistoryLog(
         docRef.id,
         `Импортирован файл «${file.name}» (листов: ${parsedSheets.length})`,
@@ -683,17 +695,17 @@ export default function App() {
       );
 
       setSheetsList((prev) => [
-        { id: docRef.id, ...newSheetPayload, updatedAt: { seconds: Math.floor(Date.now() / 1000) } },
+        {
+          id: docRef.id,
+          ...payload,
+          updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+        },
         ...prev.filter((item) => item.id !== docRef.id),
       ]);
 
-      openSheet({
-        id: docRef.id,
-        ...newSheetPayload,
-        sheets: parsedSheets,
-      });
+      openSheet({ id: docRef.id, ...payload, sheets: parsedSheets });
     } catch (err) {
-      alert(`Не удалось импортировать файл Excel: ${err.message}`);
+      alert(`Ошибка импорта Excel: ${err.message}`);
     } finally {
       setImportingExcel(false);
       e.target.value = "";
@@ -701,7 +713,7 @@ export default function App() {
   };
 
   const handleDeleteSheet = async (sheetId, title) => {
-    if (!window.confirm(`Удалить таблицу «${title}» без возможности восстановления?`)) return;
+    if (!window.confirm(`Удалить таблицу «${title}»?`)) return;
     await deleteDoc(doc(db, "sheets", sheetId));
     setSheetsList((prev) => prev.filter((item) => item.id !== sheetId));
     if (activeSheetId === sheetId) {
@@ -727,15 +739,15 @@ export default function App() {
         restoredSheets
       );
 
-      isRemoteUpdateRef.current = true;
+      isApplyingRemoteRef.current = true;
+      currentSheetsRef.current = restoredSheets;
       lastSavedSheetsRef.current = restoredSheets;
       setWorkbookData(restoredSheets);
-      setWorkbookKey((k) => k + 1);
+      setWorkbookResetTick((t) => t + 1);
+      setSaveBanner(`Откат к ${formatLogTime(logEntry.createdAt)}`);
       setTimeout(() => {
-        isRemoteUpdateRef.current = false;
-      }, 120);
-
-      setSaveBanner(`Откат выполнен к ${formatLogTime(logEntry.createdAt)}`);
+        isApplyingRemoteRef.current = false;
+      }, 80);
     } catch (err) {
       alert(`Ошибка отката: ${err.message}`);
     } finally {
@@ -775,7 +787,7 @@ export default function App() {
       const q = query(collection(db, "users"), where("email", "==", targetEmail));
       const snap = await getDocs(q);
       if (snap.empty) {
-        setShareStatus("Пользователь с таким email ещё не регистрировался на сайте.");
+        setShareStatus("Пользователь с таким email ещё не регистрировался.");
         return;
       }
       await handleAddOrUpdateMember(snap.docs[0].data(), shareRole);
@@ -794,7 +806,7 @@ export default function App() {
   };
 
   const flushSaveNow = async (rawSheets) => {
-    if (!user || !activeSheetId || !canEdit || isRemoteUpdateRef.current) return;
+    if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
     const cleanSheets = sanitizeSheetsForFirestore(rawSheets);
     const diffSummary = summarizeSheetsDiff(lastSavedSheetsRef.current, cleanSheets);
 
@@ -810,7 +822,8 @@ export default function App() {
   };
 
   const scheduleSaveSheets = (nextRawSheets) => {
-    if (!user || !activeSheetId || !canEdit || isRemoteUpdateRef.current) return;
+    if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
+    currentSheetsRef.current = nextRawSheets;
     setSaveBanner("Сохранение...");
 
     if (saveTimerRef.current) {
@@ -819,12 +832,12 @@ export default function App() {
 
     saveTimerRef.current = setTimeout(async () => {
       try {
-        await flushSaveNow(nextRawSheets);
+        await flushSaveNow(currentSheetsRef.current);
       } catch (err) {
-        console.error("Ошибка сохранения таблицы:", err);
+        console.error("Ошибка сохранения:", err);
         setSaveBanner("Ошибка сохранения");
       }
-    }, 350);
+    }, 450);
   };
 
   const handleBackToList = async () => {
@@ -832,7 +845,7 @@ export default function App() {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
       try {
-        await flushSaveNow(workbookData);
+        await flushSaveNow(currentSheetsRef.current);
       } catch (err) {
         console.error(err);
       }
@@ -843,7 +856,7 @@ export default function App() {
   if (authLoading) {
     return (
       <div style={{ ...ui.page, display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <span style={{ color: "#9ca3af", fontSize: 15 }}>Загрузка рабочего пространства...</span>
+        <span style={{ color: "#9ca3af", fontSize: 15 }}>Загрузка...</span>
       </div>
     );
   }
@@ -1363,20 +1376,21 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              setShowHistoryModal((v) => !v);
-              setShowMembersModal(false);
-            }}
-            style={ui.btnAccentOutline}
+            onClick={() => setShowLogsPanel((v) => !v)}
+            style={
+              showLogsPanel
+                ? { ...ui.btnPrimary, padding: "9px 15px", fontSize: 13 }
+                : ui.btnAccentOutline
+            }
           >
-            История и откат ({historyLogs.length})
+            Логи ({historyLogs.length})
           </button>
 
           <button
             type="button"
             onClick={() => {
               setShowMembersModal((v) => !v);
-              setShowHistoryModal(false);
+              setShowLogsPanel(false);
             }}
             style={{ ...ui.btnPrimary, padding: "9px 14px", fontSize: 13 }}
           >
@@ -1429,43 +1443,44 @@ export default function App() {
         ))}
       </div>
 
-      {showHistoryModal && (
+      {/* Видимая панель логов прямо внутри открытой таблицы по нажатию кнопки «Логи» */}
+      {showLogsPanel && (
         <div
           style={{
-            padding: "16px 20px",
+            padding: "14px 20px",
             background: "#111622",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
-            maxHeight: 320,
+            borderBottom: "1px solid rgba(251, 191, 36, 0.3)",
+            maxHeight: 260,
             overflowY: "auto",
           }}
         >
-          <div style={{ maxWidth: 920, margin: "0 auto" }}>
+          <div style={{ maxWidth: 960, margin: "0 auto" }}>
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                marginBottom: 12,
+                marginBottom: 10,
               }}
             >
-              <strong style={{ fontSize: 15, color: "#fbbf24" }}>
-                Журнал изменений и откат версий
+              <strong style={{ fontSize: 14, color: "#fbbf24" }}>
+                Логи изменений таблицы «{activeSheetDoc?.title}»
               </strong>
               <button
                 type="button"
-                onClick={() => setShowHistoryModal(false)}
-                style={{ ...ui.btnGhost, padding: "5px 10px" }}
+                onClick={() => setShowLogsPanel(false)}
+                style={{ ...ui.btnGhost, padding: "4px 10px" }}
               >
-                ✕
+                Скрыть логи
               </button>
             </div>
 
             {historyLogs.length === 0 ? (
               <div style={{ fontSize: 13, color: "#9ca3af" }}>
-                Записей в истории пока нет. Отредактируйте ячейку — изменение сразу появится в логе.
+                Пока нет записей в логах. Отредактируйте ячейку — лог появится здесь.
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
                 {historyLogs.map((entry, idx) => (
                   <div
                     key={entry.id}
@@ -1474,19 +1489,19 @@ export default function App() {
                       flexWrap: "wrap",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 12,
-                      padding: "10px 14px",
+                      gap: 10,
+                      padding: "9px 14px",
                       background: "#0d111a",
                       borderRadius: 10,
                       border: "1px solid rgba(255, 255, 255, 0.07)",
                       fontSize: 13,
                     }}
                   >
-                    <div style={{ flex: 1, minWidth: 240 }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
                       <div style={{ color: "#f9fafb", fontWeight: 600 }}>
-                        {entry.summary || "Изменение таблицы"}
+                        {entry.summary || "Изменение"}
                       </div>
-                      <div style={{ color: "#9ca3af", fontSize: 12, marginTop: 3 }}>
+                      <div style={{ color: "#9ca3af", fontSize: 12, marginTop: 2 }}>
                         {entry.actorName || entry.actorEmail} ({entry.actorEmail}) •{" "}
                         {formatLogTime(entry.createdAt)}
                       </div>
@@ -1499,12 +1514,12 @@ export default function App() {
                         onClick={() => handleRollbackToLog(entry)}
                         style={ui.btnAccentOutline}
                       >
-                        {revertingId === entry.id ? "Откат..." : "Откатить сюда"}
+                        {revertingId === entry.id ? "Откат..." : "Откатить"}
                       </button>
                     )}
                     {idx === 0 && (
                       <span style={{ fontSize: 11, color: "#6ee7b7", fontWeight: 600 }}>
-                        ТЕКУЩАЯ ВЕРСИЯ
+                        ПОСЛЕДНЕЕ
                       </span>
                     )}
                   </div>
@@ -1654,11 +1669,11 @@ export default function App() {
       <div style={{ flex: 1, minHeight: 0 }}>
         {activeSheetDoc && (
           <Workbook
-            key={`${activeSheetDoc.id}-${workbookKey}`}
+            key={`${activeSheetDoc.id}-${workbookResetTick}`}
             data={workbookData}
             allowEdit={canEdit}
             onChange={(nextData) => {
-              setWorkbookData(nextData);
+              currentSheetsRef.current = nextData;
               scheduleSaveSheets(nextData);
             }}
             hooks={{
