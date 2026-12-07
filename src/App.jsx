@@ -17,8 +17,10 @@ import {
   deleteField,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   or,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -274,6 +276,79 @@ function buildSheetSignature(sheets) {
   );
 }
 
+function getCellDisplayValue(cell) {
+  if (!cell?.v) return "";
+  if (cell.v.f) return String(cell.v.f);
+  if (cell.v.m !== undefined && cell.v.m !== null && String(cell.v.m) !== "") {
+    return String(cell.v.m);
+  }
+  if (cell.v.v !== undefined && cell.v.v !== null) {
+    return String(cell.v.v);
+  }
+  return "";
+}
+
+function describeChangesBetweenSnapshots(prevSheets, nextSheets) {
+  const prevMap = new Map();
+  (prevSheets || []).forEach((s) => {
+    (s.celldata || []).forEach((cell) => {
+      prevMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, {
+        val: getCellDisplayValue(cell),
+        bg: cell.v?.bg || "",
+      });
+    });
+  });
+
+  const nextMap = new Map();
+  (nextSheets || []).forEach((s) => {
+    (s.celldata || []).forEach((cell) => {
+      nextMap.set(`${s.name}|${formatCellRef(cell.r, cell.c)}`, {
+        val: getCellDisplayValue(cell),
+        bg: cell.v?.bg || "",
+      });
+    });
+  });
+
+  const details = [];
+  const allKeys = new Set([...prevMap.keys(), ...nextMap.keys()]);
+
+  allKeys.forEach((key) => {
+    const before = prevMap.get(key) || { val: "", bg: "" };
+    const after = nextMap.get(key) || { val: "", bg: "" };
+    if (before.val === after.val && before.bg === after.bg) return;
+
+    const [, cellRef] = key.split("|");
+    if (before.val !== after.val) {
+      if (!after.val && before.val) {
+        details.push(`${cellRef}: удалено «${before.val}»`);
+      } else if (!before.val && after.val) {
+        details.push(`${cellRef}: «${after.val}»`);
+      } else {
+        details.push(`${cellRef}: «${before.val}» → «${after.val}»`);
+      }
+    } else if (before.bg !== after.bg) {
+      details.push(`${cellRef}: заливка`);
+    }
+  });
+
+  if (details.length === 0) return null;
+  if (details.length <= 4) return details.join(", ");
+  return `${details.slice(0, 4).join(", ")} (+${details.length - 4})`;
+}
+
+function formatLogTime(ts) {
+  if (!ts) return "только что";
+  const date = ts.toDate
+    ? ts.toDate()
+    : new Date(ts.seconds ? ts.seconds * 1000 : ts);
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function parseExcelBuffer(arrayBuffer) {
   const workbook = XLSX.read(arrayBuffer, {
     type: "array",
@@ -396,6 +471,10 @@ export default function App() {
   const [saveState, setSaveState] = useState("");
 
   const [showMembersModal, setShowMembersModal] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [historyItems, setHistoryItems] = useState([]);
+  const [revertingLogId, setRevertingLogId] = useState("");
+
   const [shareEmail, setShareEmail] = useState("");
   const [shareRole, setShareRole] = useState("editor");
   const [shareStatus, setShareStatus] = useState("");
@@ -406,7 +485,8 @@ export default function App() {
   const saveTimerRef = useRef(null);
   const isSavingRef = useRef(false);
   const isApplyingRemoteRef = useRef(false);
-  const lastSavedSignatureRef = useRef("");
+  const lastCommittedSheetsRef = useRef([]);
+  const lastCommittedSignatureRef = useRef("");
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
@@ -502,6 +582,7 @@ export default function App() {
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
       setActiveSheetDoc(null);
+      setHistoryItems([]);
       return;
     }
 
@@ -517,7 +598,8 @@ export default function App() {
 
       const nextSheets = sanitizeSheets(data.sheets);
       const nextSig = buildSheetSignature(nextSheets);
-      lastSavedSignatureRef.current = nextSig;
+      lastCommittedSheetsRef.current = nextSheets;
+      lastCommittedSignatureRef.current = nextSig;
 
       if (!isSavingRef.current && data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
         isApplyingRemoteRef.current = true;
@@ -530,7 +612,19 @@ export default function App() {
       }
     });
 
-    return () => unsubSheet();
+    const historyQuery = query(
+      collection(db, "sheets", activeSheetId, "history"),
+      orderBy("createdAt", "desc"),
+      limit(30)
+    );
+    const unsubHistory = onSnapshot(historyQuery, (snap) => {
+      setHistoryItems(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+
+    return () => {
+      unsubSheet();
+      unsubHistory();
+    };
   }, [user, activeSheetId, viewMode]);
 
   useEffect(() => {
@@ -584,6 +678,18 @@ export default function App() {
     return ["owner", "admin"].includes(currentUserSheetRole);
   }, [currentUserSheetRole]);
 
+  const recordChangeLog = async (sheetId, summaryText, snapshotSheets) => {
+    if (!user || !sheetId || !summaryText) return;
+    await addDoc(collection(db, "sheets", sheetId, "history"), {
+      actorUid: user.uid,
+      actorEmail: user.email || "Участник",
+      actorName: user.displayName || user.email?.split("@")[0] || "Участник",
+      summary: summaryText,
+      snapshot: sanitizeSheets(snapshotSheets),
+      createdAt: serverTimestamp(),
+    });
+  };
+
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setAuthError("");
@@ -608,11 +714,13 @@ export default function App() {
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
-    lastSavedSignatureRef.current = buildSheetSignature(cleanSheets);
+    lastCommittedSheetsRef.current = cleanSheets;
+    lastCommittedSignatureRef.current = buildSheetSignature(cleanSheets);
     setWorkbookKeyTick((t) => t + 1);
     setShareStatus("");
     setSaveState("");
     setShowMembersModal(false);
+    setShowHistoryDrawer(false);
     setViewMode("sheet");
     setTimeout(() => {
       isApplyingRemoteRef.current = false;
@@ -662,6 +770,8 @@ export default function App() {
       };
 
       const docRef = await addDoc(collection(db, "sheets"), payload);
+      await recordChangeLog(docRef.id, `Загружен Excel «${file.name}»`, parsedSheets);
+
       setSheetsList((prev) => [
         {
           id: docRef.id,
@@ -687,6 +797,48 @@ export default function App() {
     if (activeSheetId === sheetId) {
       setActiveSheetId("");
       setViewMode("list");
+    }
+  };
+
+  const handleRevertToSnapshot = async (logEntry) => {
+    if (!activeSheetId || !canEdit || !Array.isArray(logEntry.snapshot)) return;
+    setRevertingLogId(logEntry.id);
+    isSavingRef.current = true;
+    try {
+      const restoredSheets = sanitizeSheets(logEntry.snapshot);
+      const restoredSig = buildSheetSignature(restoredSheets);
+      const diffText = describeChangesBetweenSnapshots(
+        lastCommittedSheetsRef.current,
+        restoredSheets
+      );
+
+      await updateDoc(doc(db, "sheets", activeSheetId), {
+        sheets: restoredSheets,
+        lastUpdatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+
+      await recordChangeLog(
+        activeSheetId,
+        `Откат к ${formatLogTime(logEntry.createdAt)}${diffText ? ` (${diffText})` : ""}`,
+        restoredSheets
+      );
+
+      isApplyingRemoteRef.current = true;
+      currentSheetsRef.current = restoredSheets;
+      lastCommittedSheetsRef.current = restoredSheets;
+      lastCommittedSignatureRef.current = restoredSig;
+      setWorkbookData(restoredSheets);
+      setWorkbookKeyTick((t) => t + 1);
+      setSaveState("Откат выполнен");
+      setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 120);
+    } catch (err) {
+      alert(`Ошибка отката: ${err.message}`);
+    } finally {
+      isSavingRef.current = false;
+      setRevertingLogId("");
     }
   };
 
@@ -746,10 +898,15 @@ export default function App() {
     const cleanSheets = sanitizeSheets(rawSheets);
     const nextSig = buildSheetSignature(cleanSheets);
 
-    if (nextSig === lastSavedSignatureRef.current) {
+    if (nextSig === lastCommittedSignatureRef.current) {
       setSaveState("Сохранено");
       return;
     }
+
+    const changesSummary = describeChangesBetweenSnapshots(
+      lastCommittedSheetsRef.current,
+      cleanSheets
+    );
 
     isSavingRef.current = true;
     try {
@@ -758,7 +915,13 @@ export default function App() {
         lastUpdatedBy: user.uid,
         updatedAt: serverTimestamp(),
       });
-      lastSavedSignatureRef.current = nextSig;
+
+      if (changesSummary) {
+        await recordChangeLog(activeSheetId, changesSummary, cleanSheets);
+      }
+
+      lastCommittedSheetsRef.current = cleanSheets;
+      lastCommittedSignatureRef.current = nextSig;
       setSaveState("Сохранено");
     } finally {
       isSavingRef.current = false;
@@ -770,7 +933,7 @@ export default function App() {
 
     currentSheetsRef.current = nextRawSheets;
     const nextSig = buildSheetSignature(nextRawSheets);
-    if (nextSig === lastSavedSignatureRef.current) {
+    if (nextSig === lastCommittedSignatureRef.current) {
       return;
     }
 
@@ -786,7 +949,7 @@ export default function App() {
         console.error("Ошибка сохранения:", err);
         setSaveState("Ошибка сохранения");
       }
-    }, 800);
+    }, 1000);
   };
 
   const handleBackToList = async () => {
@@ -1325,6 +1488,21 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => {
+              setShowHistoryDrawer((v) => !v);
+              setShowMembersModal(false);
+            }}
+            style={
+              showHistoryDrawer
+                ? { ...ui.btnPrimary, padding: "9px 15px", fontSize: 13 }
+                : ui.btnGhost
+            }
+          >
+            История ({historyItems.length})
+          </button>
+
+          <button
+            type="button"
             onClick={() => exportSheetsToExcel(currentSheetsRef.current, activeSheetDoc?.title)}
             style={ui.btnAccentOutline}
           >
@@ -1333,7 +1511,10 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowMembersModal((v) => !v)}
+            onClick={() => {
+              setShowMembersModal((v) => !v);
+              setShowHistoryDrawer(false);
+            }}
             style={{ ...ui.btnPrimary, padding: "9px 14px", fontSize: 13 }}
           >
             Участники и права ({sheetRoleEntries.length})
@@ -1384,6 +1565,94 @@ export default function App() {
           </span>
         ))}
       </div>
+
+      {showHistoryDrawer && (
+        <div
+          style={{
+            padding: "14px 20px",
+            background: "#111622",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
+            maxHeight: 260,
+            overflowY: "auto",
+          }}
+        >
+          <div style={{ maxWidth: 860, margin: "0 auto" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 12,
+              }}
+            >
+              <strong style={{ fontSize: 14, color: "#f9fafb" }}>
+                История изменений «{activeSheetDoc?.title}»
+              </strong>
+              <button
+                type="button"
+                onClick={() => setShowHistoryDrawer(false)}
+                style={{ ...ui.btnGhost, padding: "4px 10px" }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {historyItems.length === 0 ? (
+              <div style={{ fontSize: 13, color: "#9ca3af" }}>
+                Изменений пока нет. При редактировании ячеек здесь появится кто и что поменял.
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {historyItems.map((item, index) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "9px 14px",
+                      background: "#0d111a",
+                      borderRadius: 10,
+                      border: "1px solid rgba(255, 255, 255, 0.07)",
+                      fontSize: 13,
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div style={{ color: "#f9fafb", fontWeight: 600 }}>
+                        {item.actorName || item.actorEmail}{" "}
+                        <span style={{ color: "#fbbf24", fontWeight: 500 }}>
+                          • {formatLogTime(item.createdAt)}
+                        </span>
+                      </div>
+                      <div style={{ color: "#d1d5db", fontSize: 12, marginTop: 2 }}>
+                        {item.summary}
+                      </div>
+                    </div>
+
+                    {canEdit && index > 0 && Array.isArray(item.snapshot) && (
+                      <button
+                        type="button"
+                        disabled={revertingLogId === item.id}
+                        onClick={() => handleRevertToSnapshot(item)}
+                        style={ui.btnAccentOutline}
+                      >
+                        {revertingLogId === item.id ? "Откат..." : "Откатить"}
+                      </button>
+                    )}
+                    {index === 0 && (
+                      <span style={{ fontSize: 11, color: "#6ee7b7", fontWeight: 600 }}>
+                        АКТУАЛЬНО
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {showMembersModal && activeSheetDoc && (
         <div
