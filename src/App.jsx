@@ -27,13 +27,115 @@ import {
 import { onDisconnect, onValue, ref, remove, set } from "firebase/database";
 import { auth, db, rtdb } from "./firebase";
 
-const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2"];
+const COLORS = ["#f59e0b", "#38bdf8", "#34d399", "#a78bfa", "#fb7185", "#2dd4bf"];
 
 const ROLE_LABELS = {
   owner: "Владелец",
   admin: "Админ таблицы",
   editor: "Редактор",
   viewer: "Только просмотр",
+};
+
+const ui = {
+  page: {
+    minHeight: "100vh",
+    background:
+      "radial-gradient(circle at 15% 0%, rgba(245, 158, 11, 0.08), transparent 40%), radial-gradient(circle at 85% 10%, rgba(56, 189, 248, 0.07), transparent 45%), #090b10",
+    color: "#f3f4f6",
+    fontFamily:
+      'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    boxSizing: "border-box",
+  },
+  container: {
+    maxWidth: 1080,
+    margin: "0 auto",
+    padding: "32px 24px 56px",
+  },
+  header: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 16,
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: "14px 24px",
+    borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+    background: "rgba(13, 17, 26, 0.85)",
+    backdropFilter: "blur(14px)",
+    position: "sticky",
+    top: 0,
+    zIndex: 20,
+  },
+  card: {
+    background: "rgba(17, 22, 34, 0.88)",
+    border: "1px solid rgba(255, 255, 255, 0.08)",
+    borderRadius: 16,
+    boxShadow: "0 20px 45px rgba(0, 0, 0, 0.45)",
+  },
+  input: {
+    padding: "11px 14px",
+    borderRadius: 10,
+    border: "1px solid rgba(255, 255, 255, 0.14)",
+    background: "#0d111a",
+    color: "#f9fafb",
+    fontSize: 14,
+    outline: "none",
+    boxSizing: "border-box",
+  },
+  select: {
+    padding: "9px 12px",
+    borderRadius: 10,
+    border: "1px solid rgba(255, 255, 255, 0.14)",
+    background: "#0d111a",
+    color: "#f9fafb",
+    fontSize: 13,
+    outline: "none",
+    cursor: "pointer",
+  },
+  btnPrimary: {
+    padding: "11px 18px",
+    borderRadius: 10,
+    border: "none",
+    background: "linear-gradient(135deg, #fbbf24 0%, #d97706 100%)",
+    color: "#090b10",
+    fontWeight: 700,
+    fontSize: 14,
+    cursor: "pointer",
+    boxShadow: "0 8px 20px rgba(245, 158, 11, 0.25)",
+    whiteSpace: "nowrap",
+  },
+  btnGhost: {
+    padding: "10px 14px",
+    borderRadius: 10,
+    border: "1px solid rgba(255, 255, 255, 0.12)",
+    background: "rgba(255, 255, 255, 0.04)",
+    color: "#e5e7eb",
+    fontWeight: 500,
+    fontSize: 13,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
+  btnAccentOutline: {
+    padding: "11px 16px",
+    borderRadius: 10,
+    border: "1px solid rgba(251, 191, 36, 0.45)",
+    background: "rgba(251, 191, 36, 0.1)",
+    color: "#fcd34d",
+    fontWeight: 600,
+    fontSize: 14,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
+  btnDanger: {
+    padding: "8px 12px",
+    borderRadius: 10,
+    border: "1px solid rgba(248, 113, 113, 0.3)",
+    background: "rgba(239, 68, 68, 0.12)",
+    color: "#fca5a5",
+    fontWeight: 600,
+    fontSize: 12,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
 };
 
 function toColName(colIndex) {
@@ -156,7 +258,7 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState("");
 
-  // Навигация: "list" | "sheet" | "admin"
+  // "list" | "sheet" | "admin"
   const [viewMode, setViewMode] = useState("list");
 
   const [sheetsList, setSheetsList] = useState([]);
@@ -169,7 +271,6 @@ export default function App() {
   const [newSheetTitle, setNewSheetTitle] = useState("");
   const [importingExcel, setImportingExcel] = useState(false);
 
-  // Управление участниками и правами
   const [showMembersModal, setShowMembersModal] = useState(false);
   const [shareEmail, setShareEmail] = useState("");
   const [shareRole, setShareRole] = useState("editor");
@@ -220,7 +321,6 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Подписка на профиль текущего пользователя (для отслеживания isAdmin)
   useEffect(() => {
     if (!user) return;
     const unsub = onSnapshot(doc(db, "users", user.uid), (snap) => {
@@ -231,7 +331,6 @@ export default function App() {
     return () => unsub();
   }, [user]);
 
-  // Список всех зарегистрированных пользователей (для отображения имён и админ-панели)
   useEffect(() => {
     if (!user) {
       setAllUsers([]);
@@ -245,7 +344,6 @@ export default function App() {
     return () => unsub();
   }, [user]);
 
-  // Список доступных таблиц (для глобального админа — все таблицы, для остальных — свои и расшаренные)
   useEffect(() => {
     if (!user) {
       setSheetsList([]);
@@ -274,7 +372,6 @@ export default function App() {
     return () => unsub();
   }, [user, isGlobalAdmin]);
 
-  // Подписка на открытую таблицу
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
       setActiveSheetDoc(null);
@@ -306,7 +403,6 @@ export default function App() {
     return () => unsub();
   }, [user, activeSheetId, viewMode]);
 
-  // Живой онлайн в активной таблице
   useEffect(() => {
     if (!user || !activeSheetId || viewMode !== "sheet") {
       setPresenceMap({});
@@ -475,7 +571,7 @@ export default function App() {
       [`memberEmails.${targetUser.uid}`]: targetUser.email,
       updatedAt: serverTimestamp(),
     });
-    setShareStatus(`Права для ${targetUser.email}: ${ROLE_LABELS[role]}`);
+    setShareStatus(`Права обновлены: ${targetUser.email} → ${ROLE_LABELS[role]}`);
   };
 
   const handleRemoveMember = async (targetUid) => {
@@ -540,170 +636,169 @@ export default function App() {
   };
 
   if (authLoading) {
-    return <div style={{ padding: 24, fontFamily: "sans-serif" }}>Загрузка...</div>;
+    return (
+      <div style={{ ...ui.page, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <span style={{ color: "#9ca3af", fontSize: 15 }}>Загрузка рабочего пространства...</span>
+      </div>
+    );
   }
 
   if (!user) {
     return (
       <div
         style={{
-          maxWidth: 400,
-          margin: "80px auto",
-          padding: 24,
-          border: "1px solid #e5e7eb",
-          borderRadius: 12,
-          fontFamily: "sans-serif",
-          background: "#fff",
+          ...ui.page,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 20,
         }}
       >
-        <h2 style={{ marginTop: 0 }}>
-          {isRegister ? "Регистрация в Live Sheets" : "Вход в Live Sheets"}
-        </h2>
-
-        <form onSubmit={handleAuthSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {isRegister && (
-            <input
-              type="text"
-              placeholder="Имя или ник"
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-              required
-              style={{ padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
-            />
-          )}
-          <input
-            type="email"
-            placeholder="Email"
-            value={emailInput}
-            onChange={(e) => setEmailInput(e.target.value)}
-            required
-            style={{ padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
-          />
-          <input
-            type="password"
-            placeholder="Пароль (от 6 символов)"
-            value={passwordInput}
-            onChange={(e) => setPasswordInput(e.target.value)}
-            required
-            style={{ padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
-          />
-          {authError && <div style={{ color: "#dc2626", fontSize: 13 }}>{authError}</div>}
-          <button
-            type="submit"
+        <div style={{ ...ui.card, width: "100%", maxWidth: 420, padding: 32 }}>
+          <div
             style={{
-              padding: 10,
-              borderRadius: 8,
-              border: "none",
-              background: "#2563eb",
-              color: "#fff",
-              cursor: "pointer",
-              fontWeight: 600,
+              fontSize: 11,
+              letterSpacing: "0.14em",
+              textTransform: "uppercase",
+              color: "#fbbf24",
+              fontWeight: 700,
+              marginBottom: 8,
             }}
           >
-            {isRegister ? "Зарегистрироваться" : "Войти"}
-          </button>
-        </form>
+            LIVE SHEETS CLOUD
+          </div>
+          <h2 style={{ margin: "0 0 20px", fontSize: 24, fontWeight: 700, color: "#f9fafb" }}>
+            {isRegister ? "Создать аккаунт" : "Вход в систему"}
+          </h2>
 
-        <button
-          type="button"
-          onClick={() => {
-            setIsRegister((v) => !v);
-            setAuthError("");
-          }}
-          style={{
-            marginTop: 14,
-            background: "none",
-            border: "none",
-            color: "#2563eb",
-            cursor: "pointer",
-            padding: 0,
-          }}
-        >
-          {isRegister ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться"}
-        </button>
+          <form onSubmit={handleAuthSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {isRegister && (
+              <input
+                type="text"
+                placeholder="Ваше имя"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                required
+                style={ui.input}
+              />
+            )}
+            <input
+              type="email"
+              placeholder="Email"
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              required
+              style={ui.input}
+            />
+            <input
+              type="password"
+              placeholder="Пароль (от 6 символов)"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              required
+              style={ui.input}
+            />
+            {authError && (
+              <div style={{ color: "#fca5a5", fontSize: 13, lineHeight: 1.4 }}>{authError}</div>
+            )}
+            <button type="submit" style={{ ...ui.btnPrimary, marginTop: 4 }}>
+              {isRegister ? "Зарегистрироваться" : "Войти"}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsRegister((v) => !v);
+              setAuthError("");
+            }}
+            style={{
+              marginTop: 18,
+              background: "none",
+              border: "none",
+              color: "#9ca3af",
+              cursor: "pointer",
+              padding: 0,
+              fontSize: 13,
+            }}
+          >
+            {isRegister ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться"}
+          </button>
+        </div>
       </div>
     );
   }
 
-  // Верхняя навигационная шапка
   const renderTopNav = () => (
-    <header
-      style={{
-        display: "flex",
-        flexWrap: "wrap",
-        gap: 12,
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "10px 18px",
-        borderBottom: "1px solid #e2e8f0",
-        background: "#f8fafc",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 16 }}>Live Sheets</strong>
+    <header style={ui.header}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: 8 }}>
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: "50%",
+              background: "linear-gradient(135deg, #fbbf24, #d97706)",
+              boxShadow: "0 0 12px rgba(251, 191, 36, 0.7)",
+            }}
+          />
+          <strong style={{ fontSize: 17, letterSpacing: "0.02em", color: "#f9fafb" }}>
+            Live Sheets
+          </strong>
+        </div>
 
         <button
           type="button"
           onClick={() => setViewMode("list")}
-          style={{
-            padding: "6px 12px",
-            borderRadius: 6,
-            border: "1px solid #cbd5e1",
-            background: viewMode === "list" ? "#2563eb" : "#fff",
-            color: viewMode === "list" ? "#fff" : "#0f172a",
-            cursor: "pointer",
-            fontWeight: 500,
-          }}
+          style={
+            viewMode === "list"
+              ? { ...ui.btnPrimary, padding: "8px 14px", fontSize: 13 }
+              : { ...ui.btnGhost, padding: "8px 14px" }
+          }
         >
-          Мои таблицы ({sheetsList.length})
+          Таблицы ({sheetsList.length})
         </button>
 
         <button
           type="button"
           onClick={() => setViewMode("admin")}
-          style={{
-            padding: "6px 12px",
-            borderRadius: 6,
-            border: "1px solid #cbd5e1",
-            background: viewMode === "admin" ? "#2563eb" : "#fff",
-            color: viewMode === "admin" ? "#fff" : "#0f172a",
-            cursor: "pointer",
-            fontWeight: 500,
-          }}
+          style={
+            viewMode === "admin"
+              ? { ...ui.btnPrimary, padding: "8px 14px", fontSize: 13 }
+              : { ...ui.btnGhost, padding: "8px 14px" }
+          }
         >
           Участники и Админ-панель
         </button>
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span style={{ fontSize: 13, color: "#334155" }}>
-          {userProfile?.displayName || user.email}
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 13, color: "#d1d5db", fontWeight: 500 }}>
+            {userProfile?.displayName || user.email}
+          </span>
           {isGlobalAdmin && (
             <span
               style={{
-                marginLeft: 6,
-                padding: "2px 6px",
-                borderRadius: 4,
-                background: "#fef3c7",
-                color: "#92400e",
-                fontWeight: 600,
+                padding: "3px 9px",
+                borderRadius: 999,
+                background: "rgba(251, 191, 36, 0.14)",
+                border: "1px solid rgba(251, 191, 36, 0.45)",
+                color: "#fbbf24",
+                fontWeight: 700,
                 fontSize: 11,
+                letterSpacing: "0.06em",
               }}
             >
               ADMIN
             </span>
           )}
-        </span>
+        </div>
+
         <button
           type="button"
           onClick={() => signOut(auth)}
-          style={{
-            padding: "6px 10px",
-            borderRadius: 6,
-            border: "1px solid #cbd5e1",
-            background: "#fff",
-            cursor: "pointer",
-          }}
+          style={{ ...ui.btnGhost, padding: "7px 12px" }}
         >
           Выйти
         </button>
@@ -711,53 +806,54 @@ export default function App() {
     </header>
   );
 
-  // ЭКРАН 1: СТАРТОВЫЙ СПИСОК ТАБЛИЦ + ЗАГРУЗКА EXCEL
   if (viewMode === "list") {
     return (
-      <div style={{ minHeight: "100vh", background: "#f1f5f9", fontFamily: "sans-serif" }}>
+      <div style={ui.page}>
         {renderTopNav()}
 
-        <main style={{ maxWidth: 960, margin: "0 auto", padding: "28px 16px" }}>
+        <main style={ui.container}>
+          <div style={{ marginBottom: 24 }}>
+            <div
+              style={{
+                fontSize: 11,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: "#fbbf24",
+                fontWeight: 700,
+                marginBottom: 6,
+              }}
+            >
+              РАБОЧЕЕ ПРОСТРАНСТВО
+            </div>
+            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, color: "#f9fafb" }}>
+              Ваши таблицы
+            </h1>
+          </div>
+
           <div
             style={{
+              ...ui.card,
+              padding: 20,
+              marginBottom: 28,
               display: "flex",
               flexWrap: "wrap",
-              gap: 12,
+              gap: 14,
               alignItems: "center",
               justifyContent: "space-between",
-              marginBottom: 24,
-              padding: 18,
-              background: "#fff",
-              borderRadius: 12,
-              border: "1px solid #e2e8f0",
             }}
           >
-            <form onSubmit={handleCreateSheet} style={{ display: "flex", gap: 8, flexWrap: "wrap", flex: 1 }}>
+            <form
+              onSubmit={handleCreateSheet}
+              style={{ display: "flex", gap: 10, flexWrap: "wrap", flex: 1, minWidth: 280 }}
+            >
               <input
                 type="text"
                 placeholder="Название новой таблицы..."
                 value={newSheetTitle}
                 onChange={(e) => setNewSheetTitle(e.target.value)}
-                style={{
-                  flex: 1,
-                  minWidth: 220,
-                  padding: "9px 12px",
-                  borderRadius: 8,
-                  border: "1px solid #cbd5e1",
-                }}
+                style={{ ...ui.input, flex: 1, minWidth: 220 }}
               />
-              <button
-                type="submit"
-                style={{
-                  padding: "9px 16px",
-                  borderRadius: 8,
-                  border: "none",
-                  background: "#16a34a",
-                  color: "#fff",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
+              <button type="submit" style={ui.btnPrimary}>
                 + Создать таблицу
               </button>
             </form>
@@ -774,42 +870,31 @@ export default function App() {
                 type="button"
                 disabled={importingExcel}
                 onClick={() => excelInputRef.current?.click()}
-                style={{
-                  padding: "9px 16px",
-                  borderRadius: 8,
-                  border: "1px solid #2563eb",
-                  background: "#eff6ff",
-                  color: "#1d4ed8",
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
+                style={ui.btnAccentOutline}
               >
-                {importingExcel ? "Импорт файла..." : "Импорт из Excel (.xlsx / .xls)"}
+                {importingExcel ? "Импорт файла..." : "Импорт Excel (.xlsx / .xls)"}
               </button>
             </div>
           </div>
 
-          <h3 style={{ margin: "0 0 14px", color: "#0f172a" }}>Доступные таблицы</h3>
-
           {sheetsList.length === 0 ? (
             <div
               style={{
-                padding: 32,
+                ...ui.card,
+                padding: "48px 24px",
                 textAlign: "center",
-                background: "#fff",
-                borderRadius: 12,
-                border: "1px solid #e2e8f0",
-                color: "#64748b",
+                color: "#9ca3af",
+                fontSize: 15,
               }}
             >
-              Пока нет ни одной таблицы. Создай новую или загрузи файл Excel сверху.
+              Таблиц пока нет. Создайте новую или загрузите файл Excel выше.
             </div>
           ) : (
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-                gap: 14,
+                gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
+                gap: 18,
               }}
             >
               {sheetsList.map((item) => {
@@ -825,43 +910,63 @@ export default function App() {
                   <div
                     key={item.id}
                     style={{
+                      ...ui.card,
+                      padding: 20,
                       display: "flex",
                       flexDirection: "column",
                       justifyContent: "space-between",
-                      padding: 16,
-                      background: "#fff",
-                      borderRadius: 12,
-                      border: "1px solid #e2e8f0",
-                      gap: 12,
+                      gap: 18,
                     }}
                   >
                     <div>
-                      <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 6 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          marginBottom: 10,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: "3px 9px",
+                            borderRadius: 999,
+                            background: "rgba(255, 255, 255, 0.06)",
+                            color: "#fbbf24",
+                          }}
+                        >
+                          {ROLE_LABELS[role] || role}
+                        </span>
+                        <span style={{ fontSize: 12, color: "#9ca3af" }}>
+                          Участников: {membersCount}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          fontSize: 18,
+                          color: "#f9fafb",
+                          marginBottom: 6,
+                          wordBreak: "break-word",
+                        }}
+                      >
                         {item.title}
                       </div>
-                      <div style={{ fontSize: 12, color: "#64748b" }}>
+
+                      <div style={{ fontSize: 12, color: "#9ca3af" }}>
                         Владелец: {item.ownerEmail || "—"}
-                      </div>
-                      <div style={{ fontSize: 12, color: "#64748b", marginTop: 4 }}>
-                        Твоя роль: <strong>{ROLE_LABELS[role] || role}</strong> • Участников:{" "}
-                        {membersCount}
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", gap: 8 }}>
+                    <div style={{ display: "flex", gap: 10 }}>
                       <button
                         type="button"
                         onClick={() => openSheet(item)}
-                        style={{
-                          flex: 1,
-                          padding: "8px 12px",
-                          borderRadius: 8,
-                          border: "none",
-                          background: "#2563eb",
-                          color: "#fff",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
+                        style={{ ...ui.btnPrimary, flex: 1, padding: "10px 14px", fontSize: 13 }}
                       >
                         Открыть
                       </button>
@@ -870,14 +975,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleDeleteSheet(item.id, item.title)}
-                          style={{
-                            padding: "8px 10px",
-                            borderRadius: 8,
-                            border: "1px solid #fecaca",
-                            background: "#fef2f2",
-                            color: "#dc2626",
-                            cursor: "pointer",
-                          }}
+                          style={ui.btnDanger}
                         >
                           Удалить
                         </button>
@@ -893,82 +991,94 @@ export default function App() {
     );
   }
 
-  // ЭКРАН 2: СПИСОК ВСЕХ УЧАСТНИКОВ И АДМИН-ПАНЕЛЬ
   if (viewMode === "admin") {
     return (
-      <div style={{ minHeight: "100vh", background: "#f1f5f9", fontFamily: "sans-serif" }}>
+      <div style={ui.page}>
         {renderTopNav()}
 
-        <main style={{ maxWidth: 960, margin: "0 auto", padding: "28px 16px" }}>
-          <div
-            style={{
-              padding: 20,
-              background: "#fff",
-              borderRadius: 12,
-              border: "1px solid #e2e8f0",
-              marginBottom: 24,
-            }}
-          >
-            <h2 style={{ marginTop: 0 }}>Все участники платформы ({allUsers.length})</h2>
+        <main style={ui.container}>
+          <div style={{ marginBottom: 24 }}>
+            <div
+              style={{
+                fontSize: 11,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: "#fbbf24",
+                fontWeight: 700,
+                marginBottom: 6,
+              }}
+            >
+              УПРАВЛЕНИЕ ДОСТУПОМ
+            </div>
+            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, color: "#f9fafb" }}>
+              Все участники ({allUsers.length})
+            </h1>
+          </div>
+
+          <div style={{ ...ui.card, padding: 24, overflowX: "auto" }}>
             {!isGlobalAdmin && (
-              <p style={{ fontSize: 13, color: "#64748b" }}>
-                Выдавать глобальную админку может только пользователь со статусом ADMIN. Внутри
-                своих таблиц ты можешь управлять правами участников через кнопку «Участники и права».
+              <p style={{ marginTop: 0, marginBottom: 18, fontSize: 13, color: "#9ca3af" }}>
+                Выдавать глобальные права администратора может пользователь со статусом ADMIN. Внутри
+                своих таблиц вы можете назначать роли «Редактор», «Только просмотр» и «Админ таблицы».
               </p>
             )}
 
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
               <thead>
-                <tr style={{ textAlign: "left", borderBottom: "2px solid #e2e8f0" }}>
-                  <th style={{ padding: "10px 8px" }}>Имя</th>
-                  <th style={{ padding: "10px 8px" }}>Email</th>
-                  <th style={{ padding: "10px 8px" }}>Глобальный статус</th>
-                  {isGlobalAdmin && <th style={{ padding: "10px 8px" }}>Действие</th>}
+                <tr
+                  style={{
+                    textAlign: "left",
+                    borderBottom: "1px solid rgba(255, 255, 255, 0.12)",
+                    color: "#9ca3af",
+                    fontSize: 12,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  <th style={{ padding: "12px 10px" }}>Имя</th>
+                  <th style={{ padding: "12px 10px" }}>Email</th>
+                  <th style={{ padding: "12px 10px" }}>Статус</th>
+                  {isGlobalAdmin && <th style={{ padding: "12px 10px" }}>Права</th>}
                 </tr>
               </thead>
               <tbody>
                 {allUsers.map((u) => (
-                  <tr key={u.uid} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                    <td style={{ padding: "10px 8px", fontWeight: 500 }}>
+                  <tr
+                    key={u.uid}
+                    style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.06)" }}
+                  >
+                    <td style={{ padding: "14px 10px", fontWeight: 600, color: "#f9fafb" }}>
                       {u.displayName || "Без имени"}
                     </td>
-                    <td style={{ padding: "10px 8px", color: "#475569" }}>{u.email}</td>
-                    <td style={{ padding: "10px 8px" }}>
+                    <td style={{ padding: "14px 10px", color: "#d1d5db" }}>{u.email}</td>
+                    <td style={{ padding: "14px 10px" }}>
                       {u.isAdmin ? (
                         <span
                           style={{
-                            padding: "3px 8px",
-                            borderRadius: 6,
-                            background: "#fef3c7",
-                            color: "#92400e",
-                            fontWeight: 600,
-                            fontSize: 12,
+                            padding: "4px 10px",
+                            borderRadius: 999,
+                            background: "rgba(251, 191, 36, 0.14)",
+                            border: "1px solid rgba(251, 191, 36, 0.4)",
+                            color: "#fbbf24",
+                            fontWeight: 700,
+                            fontSize: 11,
                           }}
                         >
-                          Администратор
+                          ADMIN
                         </span>
                       ) : (
-                        <span style={{ color: "#64748b", fontSize: 13 }}>Участник</span>
+                        <span style={{ color: "#9ca3af", fontSize: 13 }}>Участник</span>
                       )}
                     </td>
                     {isGlobalAdmin && (
-                      <td style={{ padding: "10px 8px" }}>
+                      <td style={{ padding: "14px 10px" }}>
                         {u.uid === user.uid ? (
-                          <span style={{ fontSize: 12, color: "#94a3b8" }}>Это вы</span>
+                          <span style={{ fontSize: 12, color: "#6b7280" }}>Вы</span>
                         ) : (
                           <button
                             type="button"
                             onClick={() => handleToggleGlobalAdmin(u)}
-                            style={{
-                              padding: "5px 10px",
-                              borderRadius: 6,
-                              border: "1px solid #cbd5e1",
-                              background: u.isAdmin ? "#fef2f2" : "#eff6ff",
-                              color: u.isAdmin ? "#dc2626" : "#1d4ed8",
-                              cursor: "pointer",
-                              fontSize: 12,
-                              fontWeight: 600,
-                            }}
+                            style={u.isAdmin ? ui.btnDanger : ui.btnAccentOutline}
                           >
                             {u.isAdmin ? "Снять админку" : "Выдать админку"}
                           </button>
@@ -985,12 +1095,21 @@ export default function App() {
     );
   }
 
-  // ЭКРАН 3: РЕДАКТОР ОТКРЫТОЙ ТАБЛИЦЫ
   const onlineUsers = Object.values(presenceMap);
   const sheetRoleEntries = Object.entries(activeSheetDoc?.roles || {});
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100vh", fontFamily: "sans-serif" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100vh",
+        background: "#090b10",
+        color: "#f9fafb",
+        fontFamily:
+          'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      }}
+    >
       <header
         style={{
           display: "flex",
@@ -998,35 +1117,26 @@ export default function App() {
           gap: 12,
           alignItems: "center",
           justifyContent: "space-between",
-          padding: "8px 16px",
-          borderBottom: "1px solid #e2e8f0",
-          background: "#f8fafc",
+          padding: "10px 18px",
+          borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+          background: "#0d111a",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={() => setViewMode("list")}
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              border: "1px solid #cbd5e1",
-              background: "#fff",
-              cursor: "pointer",
-              fontWeight: 600,
-            }}
-          >
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <button type="button" onClick={() => setViewMode("list")} style={ui.btnGhost}>
             ← К списку таблиц
           </button>
 
-          <strong style={{ fontSize: 16 }}>{activeSheetDoc?.title || "Таблица"}</strong>
+          <strong style={{ fontSize: 16, color: "#f9fafb" }}>
+            {activeSheetDoc?.title || "Таблица"}
+          </strong>
 
           <span
             style={{
-              padding: "3px 8px",
-              borderRadius: 6,
-              background: canEdit ? "#dcfce7" : "#f1f5f9",
-              color: canEdit ? "#166534" : "#475569",
+              padding: "3px 10px",
+              borderRadius: 999,
+              background: canEdit ? "rgba(52, 211, 153, 0.14)" : "rgba(255, 255, 255, 0.07)",
+              color: canEdit ? "#6ee7b7" : "#9ca3af",
               fontSize: 12,
               fontWeight: 600,
             }}
@@ -1035,68 +1145,49 @@ export default function App() {
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 13, color: "#334155" }}>
-            Клетка: <strong>{activeCellRef}</strong>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 13, color: "#d1d5db" }}>
+            Клетка: <strong style={{ color: "#fbbf24" }}>{activeCellRef}</strong>
           </span>
 
           <button
             type="button"
             onClick={() => setShowMembersModal((v) => !v)}
-            style={{
-              padding: "6px 12px",
-              borderRadius: 6,
-              border: "none",
-              background: "#2563eb",
-              color: "#fff",
-              cursor: "pointer",
-              fontWeight: 600,
-            }}
+            style={{ ...ui.btnPrimary, padding: "8px 14px", fontSize: 13 }}
           >
             Участники и права ({sheetRoleEntries.length})
           </button>
 
-          <button
-            type="button"
-            onClick={() => signOut(auth)}
-            style={{
-              padding: "6px 10px",
-              borderRadius: 6,
-              border: "1px solid #cbd5e1",
-              background: "#fff",
-              cursor: "pointer",
-            }}
-          >
+          <button type="button" onClick={() => signOut(auth)} style={ui.btnGhost}>
             Выйти
           </button>
         </div>
       </header>
 
-      {/* Панель живого онлайна */}
       <div
         style={{
           display: "flex",
           flexWrap: "wrap",
           gap: 10,
           alignItems: "center",
-          padding: "6px 16px",
-          borderBottom: "1px solid #e2e8f0",
-          background: "#fff",
+          padding: "8px 18px",
+          borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+          background: "#111622",
           fontSize: 13,
         }}
       >
-        <strong>В сети ({onlineUsers.length}):</strong>
+        <span style={{ color: "#9ca3af", fontWeight: 600 }}>В сети ({onlineUsers.length}):</span>
         {onlineUsers.map((u) => (
           <span
             key={u.uid}
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 6,
-              padding: "2px 8px",
+              gap: 7,
+              padding: "3px 10px",
               borderRadius: 999,
-              background: "#f1f5f9",
-              border: `1px solid ${u.color || "#94a3b8"}`,
+              background: "rgba(255, 255, 255, 0.05)",
+              border: `1px solid ${u.color || "#fbbf24"}`,
             }}
           >
             <span
@@ -1104,43 +1195,39 @@ export default function App() {
                 width: 8,
                 height: 8,
                 borderRadius: "50%",
-                background: u.color || "#16a34a",
+                background: u.color || "#34d399",
               }}
             />
             <span>{u.name}</span>
-            <code style={{ fontWeight: 700 }}>{u.activeCell || "—"}</code>
+            <code style={{ color: "#fbbf24", fontWeight: 700 }}>{u.activeCell || "—"}</code>
           </span>
         ))}
       </div>
 
-      {/* Выдвижная панель управления участниками и их правами */}
       {showMembersModal && activeSheetDoc && (
         <div
           style={{
-            padding: "14px 18px",
-            background: "#f8fafc",
-            borderBottom: "1px solid #cbd5e1",
+            padding: "16px 20px",
+            background: "#111622",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
           }}
         >
-          <div style={{ maxWidth: 820, margin: "0 auto" }}>
+          <div style={{ maxWidth: 860, margin: "0 auto" }}>
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                marginBottom: 10,
+                marginBottom: 14,
               }}
             >
-              <strong>Участники таблицы «{activeSheetDoc.title}»</strong>
+              <strong style={{ fontSize: 15 }}>
+                Доступ к таблице «{activeSheetDoc.title}»
+              </strong>
               <button
                 type="button"
                 onClick={() => setShowMembersModal(false)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  cursor: "pointer",
-                  fontSize: 16,
-                }}
+                style={{ ...ui.btnGhost, padding: "5px 10px" }}
               >
                 ✕
               </button>
@@ -1149,21 +1236,15 @@ export default function App() {
             {canManageSheetMembers && (
               <form
                 onSubmit={handleShareByEmail}
-                style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}
+                style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 14 }}
               >
                 <input
                   type="email"
                   list="registered-users-emails"
-                  placeholder="Выберите или введите email участника..."
+                  placeholder="Email участника..."
                   value={shareEmail}
                   onChange={(e) => setShareEmail(e.target.value)}
-                  style={{
-                    flex: 1,
-                    minWidth: 220,
-                    padding: "6px 10px",
-                    borderRadius: 6,
-                    border: "1px solid #cbd5e1",
-                  }}
+                  style={{ ...ui.input, flex: 1, minWidth: 220, padding: "9px 12px" }}
                 />
                 <datalist id="registered-users-emails">
                   {allUsers.map((u) => (
@@ -1176,36 +1257,26 @@ export default function App() {
                 <select
                   value={shareRole}
                   onChange={(e) => setShareRole(e.target.value)}
-                  style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                  style={ui.select}
                 >
                   <option value="editor">Редактор</option>
                   <option value="viewer">Только просмотр</option>
                   <option value="admin">Админ таблицы</option>
                 </select>
 
-                <button
-                  type="submit"
-                  style={{
-                    padding: "6px 14px",
-                    borderRadius: 6,
-                    border: "none",
-                    background: "#16a34a",
-                    color: "#fff",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Добавить / обновить
+                <button type="submit" style={{ ...ui.btnPrimary, padding: "9px 16px", fontSize: 13 }}>
+                  Сохранить доступ
                 </button>
+
                 {shareStatus && (
-                  <span style={{ alignSelf: "center", fontSize: 13, color: "#0f766e" }}>
+                  <span style={{ alignSelf: "center", fontSize: 13, color: "#6ee7b7" }}>
                     {shareStatus}
                   </span>
                 )}
               </form>
             )}
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {sheetRoleEntries.map(([memberUid, roleValue]) => {
                 const isOwner = memberUid === activeSheetDoc.ownerId;
                 const email =
@@ -1218,22 +1289,22 @@ export default function App() {
                     key={memberUid}
                     style={{
                       display: "flex",
+                      flexWrap: "wrap",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      padding: "6px 10px",
-                      background: "#fff",
-                      borderRadius: 6,
-                      border: "1px solid #e2e8f0",
+                      gap: 10,
+                      padding: "10px 14px",
+                      background: "#0d111a",
+                      borderRadius: 10,
+                      border: "1px solid rgba(255, 255, 255, 0.07)",
                       fontSize: 13,
                     }}
                   >
-                    <span>
-                      <strong>{email}</strong>
-                    </span>
+                    <strong style={{ color: "#f3f4f6" }}>{email}</strong>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       {isOwner ? (
-                        <span style={{ color: "#1d4ed8", fontWeight: 600 }}>Владелец</span>
+                        <span style={{ color: "#fbbf24", fontWeight: 700 }}>Владелец</span>
                       ) : canManageSheetMembers ? (
                         <>
                           <select
@@ -1241,11 +1312,7 @@ export default function App() {
                             onChange={(e) =>
                               handleAddOrUpdateMember({ uid: memberUid, email }, e.target.value)
                             }
-                            style={{
-                              padding: "4px 8px",
-                              borderRadius: 6,
-                              border: "1px solid #cbd5e1",
-                            }}
+                            style={{ ...ui.select, padding: "6px 10px" }}
                           >
                             <option value="editor">Редактор</option>
                             <option value="viewer">Только просмотр</option>
@@ -1254,20 +1321,15 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleRemoveMember(memberUid)}
-                            style={{
-                              padding: "4px 8px",
-                              borderRadius: 6,
-                              border: "1px solid #fecaca",
-                              background: "#fef2f2",
-                              color: "#dc2626",
-                              cursor: "pointer",
-                            }}
+                            style={ui.btnDanger}
                           >
                             Убрать
                           </button>
                         </>
                       ) : (
-                        <span>{ROLE_LABELS[roleValue] || roleValue}</span>
+                        <span style={{ color: "#9ca3af" }}>
+                          {ROLE_LABELS[roleValue] || roleValue}
+                        </span>
                       )}
                     </div>
                   </div>
