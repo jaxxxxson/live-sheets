@@ -485,8 +485,8 @@ export default function App() {
   const saveTimerRef = useRef(null);
   const isSavingRef = useRef(false);
   const isApplyingRemoteRef = useRef(false);
-  const lastCommittedSheetsRef = useRef([]);
-  const lastCommittedSignatureRef = useRef("");
+  const sessionStartSheetsRef = useRef([]);
+  const lastSavedSignatureRef = useRef("");
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
@@ -598,12 +598,12 @@ export default function App() {
 
       const nextSheets = sanitizeSheets(data.sheets);
       const nextSig = buildSheetSignature(nextSheets);
-      lastCommittedSheetsRef.current = nextSheets;
-      lastCommittedSignatureRef.current = nextSig;
+      lastSavedSignatureRef.current = nextSig;
 
       if (!isSavingRef.current && data.lastUpdatedBy && data.lastUpdatedBy !== user.uid) {
         isApplyingRemoteRef.current = true;
         currentSheetsRef.current = nextSheets;
+        sessionStartSheetsRef.current = nextSheets;
         setWorkbookData(nextSheets);
         setWorkbookKeyTick((t) => t + 1);
         setTimeout(() => {
@@ -678,7 +678,7 @@ export default function App() {
     return ["owner", "admin"].includes(currentUserSheetRole);
   }, [currentUserSheetRole]);
 
-  const recordChangeLog = async (sheetId, summaryText, snapshotSheets) => {
+  const recordExitSaveLog = async (sheetId, summaryText, snapshotSheets) => {
     if (!user || !sheetId || !summaryText) return;
     await addDoc(collection(db, "sheets", sheetId, "history"), {
       actorUid: user.uid,
@@ -714,8 +714,8 @@ export default function App() {
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
-    lastCommittedSheetsRef.current = cleanSheets;
-    lastCommittedSignatureRef.current = buildSheetSignature(cleanSheets);
+    sessionStartSheetsRef.current = cleanSheets;
+    lastSavedSignatureRef.current = buildSheetSignature(cleanSheets);
     setWorkbookKeyTick((t) => t + 1);
     setShareStatus("");
     setSaveState("");
@@ -770,8 +770,6 @@ export default function App() {
       };
 
       const docRef = await addDoc(collection(db, "sheets"), payload);
-      await recordChangeLog(docRef.id, `Загружен Excel «${file.name}»`, parsedSheets);
-
       setSheetsList((prev) => [
         {
           id: docRef.id,
@@ -807,10 +805,6 @@ export default function App() {
     try {
       const restoredSheets = sanitizeSheets(logEntry.snapshot);
       const restoredSig = buildSheetSignature(restoredSheets);
-      const diffText = describeChangesBetweenSnapshots(
-        lastCommittedSheetsRef.current,
-        restoredSheets
-      );
 
       await updateDoc(doc(db, "sheets", activeSheetId), {
         sheets: restoredSheets,
@@ -818,16 +812,16 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
-      await recordChangeLog(
+      await recordExitSaveLog(
         activeSheetId,
-        `Откат к ${formatLogTime(logEntry.createdAt)}${diffText ? ` (${diffText})` : ""}`,
+        `Откат к ${formatLogTime(logEntry.createdAt)}`,
         restoredSheets
       );
 
       isApplyingRemoteRef.current = true;
       currentSheetsRef.current = restoredSheets;
-      lastCommittedSheetsRef.current = restoredSheets;
-      lastCommittedSignatureRef.current = restoredSig;
+      sessionStartSheetsRef.current = restoredSheets;
+      lastSavedSignatureRef.current = restoredSig;
       setWorkbookData(restoredSheets);
       setWorkbookKeyTick((t) => t + 1);
       setSaveState("Откат выполнен");
@@ -892,21 +886,16 @@ export default function App() {
     });
   };
 
-  const saveSheetsToCloud = async (rawSheets) => {
+  const syncSheetsSilently = async (rawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
 
     const cleanSheets = sanitizeSheets(rawSheets);
     const nextSig = buildSheetSignature(cleanSheets);
 
-    if (nextSig === lastCommittedSignatureRef.current) {
+    if (nextSig === lastSavedSignatureRef.current) {
       setSaveState("Сохранено");
       return;
     }
-
-    const changesSummary = describeChangesBetweenSnapshots(
-      lastCommittedSheetsRef.current,
-      cleanSheets
-    );
 
     isSavingRef.current = true;
     try {
@@ -915,13 +904,7 @@ export default function App() {
         lastUpdatedBy: user.uid,
         updatedAt: serverTimestamp(),
       });
-
-      if (changesSummary) {
-        await recordChangeLog(activeSheetId, changesSummary, cleanSheets);
-      }
-
-      lastCommittedSheetsRef.current = cleanSheets;
-      lastCommittedSignatureRef.current = nextSig;
+      lastSavedSignatureRef.current = nextSig;
       setSaveState("Сохранено");
     } finally {
       isSavingRef.current = false;
@@ -933,7 +916,7 @@ export default function App() {
 
     currentSheetsRef.current = nextRawSheets;
     const nextSig = buildSheetSignature(nextRawSheets);
-    if (nextSig === lastCommittedSignatureRef.current) {
+    if (nextSig === lastSavedSignatureRef.current) {
       return;
     }
 
@@ -944,7 +927,7 @@ export default function App() {
 
     saveTimerRef.current = setTimeout(async () => {
       try {
-        await saveSheetsToCloud(currentSheetsRef.current);
+        await syncSheetsSilently(currentSheetsRef.current);
       } catch (err) {
         console.error("Ошибка сохранения:", err);
         setSaveState("Ошибка сохранения");
@@ -952,16 +935,49 @@ export default function App() {
     }, 1000);
   };
 
+  // Запись в лог происходит только при сохранении при выходе из таблицы
   const handleBackToList = async () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
+    }
+
+    const cleanFinal = sanitizeSheets(currentSheetsRef.current);
+    const finalSig = buildSheetSignature(cleanFinal);
+    const changesSummary = describeChangesBetweenSnapshots(
+      sessionStartSheetsRef.current,
+      cleanFinal
+    );
+
+    if (user && activeSheetId && canEdit && changesSummary) {
+      isSavingRef.current = true;
       try {
-        await saveSheetsToCloud(currentSheetsRef.current);
+        if (finalSig !== lastSavedSignatureRef.current) {
+          await updateDoc(doc(db, "sheets", activeSheetId), {
+            sheets: cleanFinal,
+            lastUpdatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+          lastSavedSignatureRef.current = finalSig;
+        }
+        await recordExitSaveLog(
+          activeSheetId,
+          `Сохранено при выходе: ${changesSummary}`,
+          cleanFinal
+        );
+      } catch (err) {
+        console.error(err);
+      } finally {
+        isSavingRef.current = false;
+      }
+    } else if (user && activeSheetId && canEdit && finalSig !== lastSavedSignatureRef.current) {
+      try {
+        await syncSheetsSilently(cleanFinal);
       } catch (err) {
         console.error(err);
       }
     }
+
     setViewMode("list");
   };
 
@@ -1586,7 +1602,7 @@ export default function App() {
               }}
             >
               <strong style={{ fontSize: 14, color: "#f9fafb" }}>
-                История изменений «{activeSheetDoc?.title}»
+                История сохранений «{activeSheetDoc?.title}»
               </strong>
               <button
                 type="button"
@@ -1599,7 +1615,7 @@ export default function App() {
 
             {historyItems.length === 0 ? (
               <div style={{ fontSize: 13, color: "#9ca3af" }}>
-                Изменений пока нет. При редактировании ячеек здесь появится кто и что поменял.
+                Записей пока нет. Измените таблицу и нажмите «← К списку таблиц» для сохранения.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
