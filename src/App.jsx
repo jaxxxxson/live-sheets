@@ -487,6 +487,7 @@ export default function App() {
   const isApplyingRemoteRef = useRef(false);
   const sessionStartSheetsRef = useRef([]);
   const lastSavedSignatureRef = useRef("");
+  const lastLoggedSignatureRef = useRef("");
   const currentSheetsRef = useRef([]);
   const excelInputRef = useRef(null);
 
@@ -604,6 +605,7 @@ export default function App() {
         isApplyingRemoteRef.current = true;
         currentSheetsRef.current = nextSheets;
         sessionStartSheetsRef.current = nextSheets;
+        lastLoggedSignatureRef.current = nextSig;
         setWorkbookData(nextSheets);
         setWorkbookKeyTick((t) => t + 1);
         setTimeout(() => {
@@ -709,13 +711,15 @@ export default function App() {
 
   const openSheet = (sheetObj) => {
     const cleanSheets = sanitizeSheets(sheetObj.sheets);
+    const initialSig = buildSheetSignature(cleanSheets);
     isApplyingRemoteRef.current = true;
     setActiveSheetId(sheetObj.id);
     setActiveSheetDoc({ ...sheetObj, sheets: cleanSheets });
     setWorkbookData(cleanSheets);
     currentSheetsRef.current = cleanSheets;
     sessionStartSheetsRef.current = cleanSheets;
-    lastSavedSignatureRef.current = buildSheetSignature(cleanSheets);
+    lastSavedSignatureRef.current = initialSig;
+    lastLoggedSignatureRef.current = initialSig;
     setWorkbookKeyTick((t) => t + 1);
     setShareStatus("");
     setSaveState("");
@@ -822,6 +826,7 @@ export default function App() {
       currentSheetsRef.current = restoredSheets;
       sessionStartSheetsRef.current = restoredSheets;
       lastSavedSignatureRef.current = restoredSig;
+      lastLoggedSignatureRef.current = restoredSig;
       setWorkbookData(restoredSheets);
       setWorkbookKeyTick((t) => t + 1);
       setSaveState("Откат выполнен");
@@ -911,6 +916,75 @@ export default function App() {
     }
   };
 
+  const flushSaveAndExitLog = async ({ reason = "выход", advanceBaseline = false } = {}) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    if (!user || !activeSheetId || !canEdit) return;
+
+    const cleanFinal = sanitizeSheets(currentSheetsRef.current);
+    const finalSig = buildSheetSignature(cleanFinal);
+    const changesSummary = describeChangesBetweenSnapshots(
+      sessionStartSheetsRef.current,
+      cleanFinal
+    );
+
+    isSavingRef.current = true;
+    try {
+      if (finalSig !== lastSavedSignatureRef.current) {
+        await updateDoc(doc(db, "sheets", activeSheetId), {
+          sheets: cleanFinal,
+          lastUpdatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        lastSavedSignatureRef.current = finalSig;
+        setSaveState("Сохранено");
+      }
+
+      if (changesSummary && finalSig !== lastLoggedSignatureRef.current) {
+        lastLoggedSignatureRef.current = finalSig;
+        await recordExitSaveLog(
+          activeSheetId,
+          `Сохранено при ${reason}: ${changesSummary}`,
+          cleanFinal
+        );
+        if (advanceBaseline) {
+          sessionStartSheetsRef.current = cleanFinal;
+        }
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      isSavingRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!user || !activeSheetId || viewMode !== "sheet" || !canEdit) return;
+
+    const handleBeforeUnload = () => {
+      flushSaveAndExitLog({ reason: "закрытии вкладки" });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushSaveAndExitLog({ reason: "закрытии/скрытии вкладки", advanceBaseline: true });
+      }
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handleBeforeUnload);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handleBeforeUnload);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [user, activeSheetId, viewMode, canEdit]);
+
   const handleWorkbookChange = (nextRawSheets) => {
     if (!user || !activeSheetId || !canEdit || isApplyingRemoteRef.current) return;
 
@@ -932,52 +1006,11 @@ export default function App() {
         console.error("Ошибка сохранения:", err);
         setSaveState("Ошибка сохранения");
       }
-    }, 1000);
+    }, 400);
   };
 
-  // Запись в лог происходит только при сохранении при выходе из таблицы
   const handleBackToList = async () => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-
-    const cleanFinal = sanitizeSheets(currentSheetsRef.current);
-    const finalSig = buildSheetSignature(cleanFinal);
-    const changesSummary = describeChangesBetweenSnapshots(
-      sessionStartSheetsRef.current,
-      cleanFinal
-    );
-
-    if (user && activeSheetId && canEdit && changesSummary) {
-      isSavingRef.current = true;
-      try {
-        if (finalSig !== lastSavedSignatureRef.current) {
-          await updateDoc(doc(db, "sheets", activeSheetId), {
-            sheets: cleanFinal,
-            lastUpdatedBy: user.uid,
-            updatedAt: serverTimestamp(),
-          });
-          lastSavedSignatureRef.current = finalSig;
-        }
-        await recordExitSaveLog(
-          activeSheetId,
-          `Сохранено при выходе: ${changesSummary}`,
-          cleanFinal
-        );
-      } catch (err) {
-        console.error(err);
-      } finally {
-        isSavingRef.current = false;
-      }
-    } else if (user && activeSheetId && canEdit && finalSig !== lastSavedSignatureRef.current) {
-      try {
-        await syncSheetsSilently(cleanFinal);
-      } catch (err) {
-        console.error(err);
-      }
-    }
-
+    await flushSaveAndExitLog({ reason: "выходе", advanceBaseline: true });
     setViewMode("list");
   };
 
