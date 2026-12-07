@@ -1,0 +1,24 @@
+.fortune-workbook-container,
+.fortune-workbook-container * {
+  box-sizing: border-box;
+}
+
+.fortune-input-box,
+.fortune-input-box textarea,
+.fortune-input-box input,
+.luckysheet-cell-input,
+.luckysheet-wa-editor {
+  color: #111827 !important;
+  background-color: #ffffff !important;
+  font-family: Calibri, "Segoe UI", Arial, sans-serif !important;
+  font-size: 13px !important;
+  line-height: 1.3 !important;
+  z-index: 999 !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+.fortune-fx-editor,
+.fortune-fx-editor * {
+  color: #111827 !important;
+}
